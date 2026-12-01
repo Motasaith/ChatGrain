@@ -1,5 +1,5 @@
 import { clerkMiddleware } from "@clerk/nextjs/server";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import { IMPERSONATION_COOKIE } from "@/lib/auth/impersonation-payload";
 import { decideImpersonatedWrite } from "@/lib/auth/impersonation-policy";
 import { decodeImpersonationToken } from "@/lib/auth/impersonation-token";
@@ -109,11 +109,44 @@ export async function blockedByReadOnlyImpersonation(request: Request) {
   );
 }
 
-export const proxy = clerkMiddleware(async (_auth, request) => {
+const clerkProxy = clerkMiddleware(async (_auth, request) => {
   const refused = await blockedByReadOnlyImpersonation(request);
   if (refused) return refused;
   return undefined;
 });
+
+/** Request header that tells the root layout to render without Clerk. */
+export const PUBLIC_SURFACE_HEADER = "x-chatgrain-public";
+
+/**
+ * What a website visitor's browser loads: the widget frame, its script, and
+ * the APIs it calls. None of these has a signed-in user, ever.
+ *
+ * They must not pass through Clerk. The widget runs in an iframe on the
+ * customer's site, where a private window or Safari blocks third-party
+ * cookies; Clerk then cannot find its session cookie, redirects to its own
+ * domain to establish one, comes back still without a cookie, and repeats
+ * until the browser reports "redirected you too many times". Visitors only
+ * ever saw a broken box.
+ */
+export function isPublicSurface(pathname: string) {
+  return /^\/(?:widget\/|embed\.js$|api\/chat\/|api\/public\/|api\/feedback\/?$|api\/leads\/?$)/.test(
+    pathname,
+  );
+}
+
+export async function proxy(request: NextRequest, event: NextFetchEvent) {
+  if (isPublicSurface(request.nextUrl.pathname)) {
+    // Impersonation limits still apply: a read-only admin session in the
+    // dashboard's sandbox must not write through the chat API either.
+    const refused = await blockedByReadOnlyImpersonation(request);
+    if (refused) return refused;
+    const headers = new Headers(request.headers);
+    headers.set(PUBLIC_SURFACE_HEADER, "1");
+    return NextResponse.next({ request: { headers } });
+  }
+  return clerkProxy(request, event);
+}
 
 export const config = {
   matcher: [

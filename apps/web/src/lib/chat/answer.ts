@@ -34,13 +34,38 @@ function asksForLatestLink(question: string) {
   );
 }
 
+/**
+ * Words that carry no topic in a link request. What is left after removing
+ * them is what the visitor is actually asking about.
+ */
+const LINK_REQUEST_FILLER = new Set([
+  "url", "urls", "link", "links", "direct", "share", "send", "give", "provide",
+  "can", "could", "you", "please", "the", "for", "that", "this", "its", "it",
+  "one", "page", "product", "article", "post", "item", "above", "mentioned",
+  "previous", "same", "and", "also", "want", "need", "get", "there", "here",
+  "what", "whats", "where", "is", "me", "us", "of", "to", "an", "do", "have",
+]);
+
+/**
+ * A request for the link to something already discussed, and nothing else.
+ *
+ * "Can you share its link?" qualifies. "What is the price of the Mpow EG10,
+ * is it in stock, and share its link" does not: it names its own subject and
+ * asks for more than a link, so it has to go to the model. Treating that as a
+ * bare link request answered it with whatever page an older turn had cited.
+ */
 function asksForContextualLink(question: string) {
-  return (
-    /\b(?:url|link)\b/i.test(question) &&
-    /\b(?:this|that|it|article|post|page|one|above|mentioned)\b/i.test(
+  if (!/\b(?:url|link)s?\b/i.test(question)) return false;
+  if (
+    !/\b(?:this|that|it|its|article|post|page|one|above|mentioned|product|item)\b/i.test(
       question,
     )
-  );
+  ) {
+    return false;
+  }
+  const topical = (question.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+    .filter((word) => word.length > 1 && !LINK_REQUEST_FILLER.has(word));
+  return topical.length <= 1;
 }
 
 export function referencesConversationImage(question: string) {
@@ -585,14 +610,13 @@ export function contextualCitation(
   history: AnswerHistoryMessage[],
 ) {
   if (!asksForContextualLink(question)) return null;
+  // Only the turn the visitor is replying to. Reaching further back handed out
+  // the page of an unrelated earlier answer whenever the latest one carried no
+  // citation, which is exactly when a confident wrong link does most harm.
   const previous = [...history]
     .reverse()
-    .find(
-      (message) =>
-        message.role === "assistant" &&
-        message.citations?.some((citation) => citation.url),
-    );
-  if (!previous?.citations?.length) return null;
+    .find((message) => message.role === "assistant");
+  if (!previous?.citations?.some((citation) => citation.url)) return null;
   const previousTerms = terms(previous.content);
   const candidates = previous.citations
     .filter(
@@ -680,6 +704,27 @@ function standaloneTopicTerms(value: string) {
   ];
 }
 
+/**
+ * Words that ask for something about a subject without naming one. "Can you
+ * provide the link to that product" and "what is its price" are made entirely
+ * of them, so on their own they retrieve whatever page happens to say "price"
+ * or "product" most, which on a shop is a category listing.
+ */
+const REQUEST_WORDS = new Set([
+  "can", "you", "your", "yours", "please", "provide", "give", "share", "send",
+  "show", "tell", "get", "find", "link", "links", "url", "product", "products",
+  "item", "items", "price", "prices", "cost", "costs", "much", "how", "many",
+  "available", "availability", "stock", "details", "detail", "info", "more",
+  "buy", "order", "need", "want", "know", "whats", "the", "its", "and", "also",
+  "direct", "page", "one", "any", "there", "here", "still", "now", "currently",
+  "current", "delivery", "warranty", "colour", "color", "colors", "colours",
+  "size", "sizes", "specs", "specifications", "features", "photo", "picture",
+]);
+
+function subjectTerms(value: string) {
+  return standaloneTopicTerms(value).filter((term) => !REQUEST_WORDS.has(term));
+}
+
 export function contextualRetrievalQuestion(
   question: string,
   history: AnswerHistoryMessage[],
@@ -692,16 +737,36 @@ export function contextualRetrievalQuestion(
       question.trim(),
     );
   if (!refersBack) return question;
-  if (standaloneTopicTerms(question).length >= 3) return question;
-  const previousUser = [...history]
+  // Names its own subject, so it stands alone. Counted without the request
+  // words: "can you provide me link to that product" has five content words
+  // and no subject at all.
+  if (subjectTerms(question).length >= 2) return question;
+  // Walk back past other follow-ups to the question that named the subject.
+  // "whats the price of this product" after "can you link that product" has to
+  // reach "Series 11 Smart Watch", two turns up: the turn immediately before
+  // names no product either, so retrieving on it found an unrelated page.
+  const earlier = [...history]
     .reverse()
-    .find(
+    .filter(
       (message) =>
         message.role === "user" && !isHandoffHistoryMessage(message),
     );
-  return previousUser
-    ? `${previousUser.content}\nFollow-up: ${question}`
-    : question;
+  const subject = earlier.find(
+    (message) => subjectTerms(message.content).length >= 2,
+  );
+  if (!subject) return question;
+  // Only turns that add a subject of their own are searched with it. "Can you
+  // provide the link" and "what's its price" add nothing to search for, and
+  // appending them tilts the ranking toward whichever page repeats "price" or
+  // "link" most - a similarly named product instead of the one discussed. The
+  // model still receives the whole conversation, so it knows what was asked.
+  const between = earlier
+    .slice(0, earlier.indexOf(subject))
+    .reverse()
+    .filter((message) => subjectTerms(message.content).length > 0);
+  const parts = [subject.content, ...between.map((message) => message.content)];
+  if (subjectTerms(question).length > 0) parts.push(`Follow-up: ${question}`);
+  return parts.join("\n");
 }
 
 function conversationQuestion(
@@ -1398,27 +1463,10 @@ export async function answerQuestion(
       citations: [],
     };
   }
-  if (asksForContextualLink(question)) {
-    const specificHit = hits.find(
-      (hit): hit is RetrievalHit & { url: string } =>
-        Boolean(hit.url) &&
-        sourceSpecificity(hit.url!, hit.title) > 0,
-    );
-    if (specificHit) {
-      const citation = {
-        chunkId: specificHit.chunkId,
-        title: specificHit.title,
-        url: specificHit.url,
-        excerpt: specificHit.content.slice(0, 260),
-      };
-      return {
-        answer: `Here is the most relevant article:\n[${citation.title}](${citation.url})`,
-        grounded: true,
-        confidence: 0.9,
-        citations: agent.showCitations ? [citation] : [],
-      };
-    }
-  }
+  // A link request the previous turn could not satisfy goes to the model with
+  // the conversation, which knows which product was being discussed. Picking
+  // the top retrieval hit here returned tag and category pages for "the link
+  // to that product", because the request itself names no product.
   const best = hits[0];
   if (images.length) {
     const imageEvidence = hits.length
@@ -1636,29 +1684,6 @@ export async function* answerQuestionStream(
   );
   if (signal?.aborted) return;
 
-  if (asksForContextualLink(question)) {
-    const specificHit = hits.find(
-      (hit): hit is RetrievalHit & { url: string } =>
-        Boolean(hit.url) && sourceSpecificity(hit.url!, hit.title) > 0,
-    );
-    if (specificHit) {
-      const citation = {
-        chunkId: specificHit.chunkId,
-        title: specificHit.title,
-        url: specificHit.url,
-        excerpt: specificHit.content.slice(0, 260),
-      };
-      yield {
-        type: "final",
-        answer: `Here is the most relevant article:\n[${citation.title}](${citation.url})`,
-        grounded: true,
-        confidence: 0.9,
-        citations: agent.showCitations ? [citation] : [],
-      };
-      return;
-    }
-  }
-
   const best = hits[0];
 
   if (!best || confidence < threshold) {
@@ -1690,6 +1715,8 @@ export async function* answerQuestionStream(
   // An empty `generated` means the model produced nothing usable, which sends
   // the answer down the same retrieval fallbacks the non-streaming path uses.
   let generated = "";
+  let declined = false;
+  let failed = false;
 
   if (agent.modelProvider === "ollama") {
     try {
@@ -1704,6 +1731,8 @@ export async function* answerQuestionStream(
       })) {
         if (chunk.type === "insufficient") {
           generated = "";
+          if (chunk.reason === "declined") declined = true;
+          else failed = true;
           break;
         }
         if (chunk.type === "delta") {
@@ -1715,10 +1744,33 @@ export async function* answerQuestionStream(
       if (signal?.aborted) return;
       logger.warn({ error }, "Streaming voice generation failed");
       generated = "";
+      failed = true;
     }
   }
 
   if (signal?.aborted) return;
+
+  // The stream produced nothing usable for a reason unrelated to the evidence:
+  // an outage, a timeout, or a reasoning model that spent its budget thinking.
+  // The non-streaming call walks the provider chain and moves past an empty
+  // completion, so it gets one try before anything is pasted.
+  if (failed && agent.modelProvider === "ollama") {
+    const retried = await llmAnswer(agent, question, evidenceHits, history, []);
+    if (retried.status === "answered") generated = retried.text;
+    else if (retried.status === "declined") declined = true;
+  }
+  if (signal?.aborted) return;
+
+  // The model read these pages and said they do not answer the question. The
+  // extractive fallback would answer anyway by pasting the very text it
+  // rejected - navigation, cart widgets and all - so decline instead.
+  if (!generated && declined) {
+    yield {
+      type: "final",
+      ...(await unsupportedAnswer(agent, question, evidenceHits, confidence)),
+    };
+    return;
+  }
 
   const listFallback = generated
     ? null

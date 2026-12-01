@@ -360,8 +360,22 @@ function crawlConcurrency() {
 
 const ignoredExtension =
   /\.(?:jpe?g|png|gif|webp|avif|svg|ico|pdf|zip|gz|rar|mp4|mp3|mov|avi|webm|woff2?|ttf|eot|css|js|xml)$/i;
+/**
+ * Pages that are never knowledge, on any site.
+ *
+ * Account and checkout screens, plus the archive pages a CMS generates in bulk:
+ * tag and author listings, feeds and numbered pagination. A shop with 47
+ * products published 188 tag archives, each a list of the same product cards,
+ * and they outranked the product pages they summarised - so a question about
+ * one product came back with the link to a tag page. `cart-2` and similar are
+ * WordPress renaming a page whose slug was taken.
+ */
 const ignoredRoute =
-  /\/(?:login|logout|sign-?in|sign-?up|register|cart|checkout|account|wp-admin)(?:\/|$)/i;
+  /\/(?:login|logout|sign-?in|sign-?up|register|cart(?:-\d+)?|checkout(?:-\d+)?|account|my-account(?:-\d+)?|wishlist|compare|wp-admin|wp-login\.php|feed|tag|product-tag|author)(?:\/|$)/i;
+const ignoredPagination = /\/page\/\d+\/?$/i;
+/** Sorting, filtering and cart actions: the same page again, reordered. */
+const ignoredQuery =
+  /[?&](?:add-to-cart|add_to_wishlist|orderby|order|filter_[^=]*|min_price|max_price|replytocom|share|paged|s)=/i;
 
 export function parseRobots(content: string) {
   const disallowed: string[] = [];
@@ -522,7 +536,9 @@ function matchesPath(
 ) {
   if (
     ignoredExtension.test(url.pathname) ||
-    ignoredRoute.test(url.pathname)
+    ignoredRoute.test(url.pathname) ||
+    ignoredPagination.test(url.pathname) ||
+    ignoredQuery.test(url.search)
   ) {
     return false;
   }
@@ -721,7 +737,10 @@ export async function crawlWebsite({
             !allowedByRobots(requestedUrl) ||
             !matchesPath(requestedUrl, includePaths, excludePaths)
           ) {
-            return null;
+            // Skipped on purpose, never fetched. Reporting it as a failure made
+            // a shop whose sitemap lists its tag archives look as though most
+            // of the site had broken.
+            return { skipped: true as const };
           }
           const fetched = await fetchHtml(requestedUrl, fetchPublic);
           let html = fetched.html;
@@ -787,6 +806,15 @@ export async function crawlWebsite({
           continue;
         }
         consecutiveFailures = 0;
+        if (result.value && "skipped" in result.value) {
+          onPage?.({
+            url: batch[index],
+            outcome: "blocked",
+            reason:
+              "Skipped: not a content page (account, cart, tag archive, pagination or an excluded path), or robots.txt disallows it.",
+          });
+          continue;
+        }
         if (!result.value) {
           onPage?.({
             url: batch[index],

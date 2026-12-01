@@ -282,6 +282,87 @@ export function chooseExtraction(readable: string, wholePage: string) {
     : wholePage;
 }
 
+type JsonLdNode = Record<string, unknown>;
+
+function jsonLdNodes(value: unknown, out: JsonLdNode[] = []): JsonLdNode[] {
+  if (Array.isArray(value)) {
+    for (const item of value) jsonLdNodes(item, out);
+  } else if (value && typeof value === "object") {
+    const node = value as JsonLdNode;
+    out.push(node);
+    if (node["@graph"]) jsonLdNodes(node["@graph"], out);
+  }
+  return out;
+}
+
+function isProduct(node: JsonLdNode) {
+  const type = node["@type"];
+  return Array.isArray(type)
+    ? type.some((item) => /^(?:Product|ProductGroup)$/i.test(String(item)))
+    : /^(?:Product|ProductGroup)$/i.test(String(type ?? ""));
+}
+
+function money(amount: unknown, currency: unknown) {
+  if (amount === undefined || amount === null || amount === "") return "";
+  const number = Number(amount);
+  const shown = Number.isFinite(number) ? number.toLocaleString("en-US") : String(amount);
+  return `${currency ? `${String(currency)} ` : ""}${shown}`;
+}
+
+/**
+ * Price, stock and SKU from the page's schema.org Product data, as one line.
+ *
+ * Shop platforms put these in a summary block beside the gallery, while the
+ * long description sits in a tab below. Readability keeps the description and
+ * drops the summary, so a product page indexed as a fine article with no price
+ * - and the assistant answered "the price is not in the information I have"
+ * about a product whose page shows it in large type. The structured data is
+ * published for search engines on WooCommerce, Shopify and most other shop
+ * software, so reading it costs nothing and does not depend on any theme.
+ */
+export function productFacts(html: string): string {
+  const $ = cheerio.load(html);
+  const lines: string[] = [];
+  $("script[type='application/ld+json']").each((_, element) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse($(element).text());
+    } catch {
+      return;
+    }
+    for (const node of jsonLdNodes(parsed).filter(isProduct).slice(0, 3)) {
+      const offers = jsonLdNodes(node.offers ?? []).filter(
+        (offer) => offer.price !== undefined || offer.lowPrice !== undefined || offer.priceSpecification,
+      );
+      const offer = offers[0];
+      const spec = offer?.priceSpecification
+        ? jsonLdNodes(offer.priceSpecification)[0]
+        : undefined;
+      const currency = offer?.priceCurrency ?? spec?.priceCurrency;
+      const price =
+        offer?.lowPrice !== undefined && offer?.highPrice !== undefined && offer.lowPrice !== offer.highPrice
+          ? `${money(offer.lowPrice, currency)} to ${money(offer.highPrice, currency)}`
+          : money(offer?.price ?? spec?.price ?? offer?.lowPrice, currency);
+      const availability = String(offer?.availability ?? "")
+        .replace(/^https?:\/\/schema\.org\//i, "")
+        .replace(/([a-z])([A-Z])/g, "$1 $2");
+      const parts = [
+        node.name ? `Product: ${String(node.name)}` : "",
+        price ? `Price: ${price}` : "",
+        availability ? `Availability: ${availability}` : "",
+        node.sku ? `SKU: ${String(node.sku)}` : "",
+      ].filter(Boolean);
+      if (parts.length > 1) lines.push(parts.join(" | "));
+    }
+  });
+  if (!lines.length) {
+    const amount = $("meta[property='product:price:amount']").attr("content");
+    const currency = $("meta[property='product:price:currency']").attr("content");
+    if (amount) lines.push(`Price: ${money(amount, currency)}`);
+  }
+  return [...new Set(lines)].join("\n");
+}
+
 export function extractPage(html: string, pageUrl: URL): ExtractedPage {
   const dom = new JSDOM(html, { url: pageUrl.href });
   const document = dom.window.document;
@@ -303,9 +384,32 @@ export function extractPage(html: string, pageUrl: URL): ExtractedPage {
         ".navbox",
         ".catlinks",
         "[role='navigation']",
+        // Site chrome that is not inside <nav>: the banner, accessibility skip
+        // links, screen-reader-only labels and mini-cart widgets. Left in, every
+        // page of a shop began "Skip to main content ... My Account Rs 0 0
+        // Cart", which was then quoted back to visitors as an answer, and a
+        // sitewide banner edit marked every page as changed.
+        "[role='banner']",
+        "#masthead",
+        ".site-header",
+        ".skip-link",
+        ".screen-reader-text",
+        ".widget_shopping_cart",
+        ".woocommerce-mini-cart",
+        ".mini-cart",
       ].join(","),
     )
     .forEach((element) => element.remove());
+  // A page-level <header> is site chrome; one inside an article or <main> is
+  // the entry's own heading block and stays.
+  for (const header of document.querySelectorAll("header")) {
+    if (!header.closest("article, main, [role='main']")) header.remove();
+  }
+  for (const link of document.querySelectorAll("a")) {
+    if (/^\s*skip to (?:main )?content\s*$/i.test(link.textContent ?? "")) {
+      link.remove();
+    }
+  }
   for (const heading of document.querySelectorAll("h2, h3")) {
     if (
       /^(references|bibliography|external links|further reading|notes|citations)$/i.test(
@@ -343,7 +447,9 @@ export function extractPage(html: string, pageUrl: URL): ExtractedPage {
         new JSDOM(`<body>${article.content}</body>`).window.document.body,
       ).trim()
     : (article?.textContent?.trim() ?? "");
-  const text = decodeResidualEntities(chooseExtraction(readable, wholePage))
+  const facts = productFacts(html);
+  const chosen = chooseExtraction(readable, wholePage);
+  const text = decodeResidualEntities(facts ? `${facts}\n\n${chosen}` : chosen)
     .replace(/\u00a0/g, " ")
     .replace(/[ \t]+/g, " ")
     // Trims each line without eating the blank line between paragraphs: `\s`

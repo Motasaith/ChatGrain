@@ -35,3 +35,42 @@ jobs:
           # Enough to satisfy build-time validation. No real secret is needed
           # because nothing here talks to a live service.
           NEXT_PUBLIC_APP_URL: https://chatgrain.com
+
+  # Ships main to the VPS once every check above has passed. Developers never
+  # need server access: merging to main is the deploy.
+  #
+  # The key in VPS_SSH_KEY can do one thing on the server - run
+  # /home/deploy/bin/chatgrain-deploy.sh with this commit on stdin - because it
+  # is installed there as a forced command. The script backs up the running
+  # version first and restores it if the build or the health check fails.
+  # See docs/DEPLOYMENT.md.
+  deploy:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    # One deploy at a time, and never cancel one half way through.
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy to the VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_SSH_KEY" ] || [ -z "$VPS_KNOWN_HOSTS" ]; then
+            echo "::error::Deploy secrets are missing. See docs/DEPLOYMENT.md."
+            exit 1
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          git archive --format=tar.gz HEAD | ssh -i ~/.ssh/deploy_key \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o ServerAliveInterval=30 \
+            "deploy@${VPS_HOST}" "${GITHUB_SHA}"
