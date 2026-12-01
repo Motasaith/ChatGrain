@@ -134,6 +134,23 @@ type IntentHistoryMessage = {
   content: string;
 };
 
+/**
+ * How hard a reasoning model may think before it answers.
+ *
+ * The cloud models think before writing, and the thinking is billed against
+ * `max_tokens`. On a shop question with a dozen evidence passages, beam spent
+ * 1,495 of 1,600 tokens thinking and every model in the chain returned an
+ * empty answer - which reached visitors as a 30-second wait followed by raw
+ * page text. "low" halves the thinking and the latency and the answers stayed
+ * correct. `LLM_REASONING_EFFORT=off` sends nothing, for providers that reject
+ * the field.
+ */
+export function reasoningOptions(): { reasoning_effort?: string } {
+  const configured = process.env.LLM_REASONING_EFFORT?.trim().toLowerCase();
+  if (configured === "off" || configured === "none") return {};
+  return { reasoning_effort: configured || "low" };
+}
+
 export function defaultLlmModel() {
   return (
     process.env.LLM_MODEL?.trim() ||
@@ -214,6 +231,7 @@ KNOWLEDGE`,
       // nothing on a model that answers directly.
       max_tokens: 512,
       stream: false,
+      ...reasoningOptions(),
     });
 
   for (const [index, provider] of chain.entries()) {
@@ -306,6 +324,7 @@ Return the query alone on one line. No quotes, no explanation, no label.`,
       temperature: 0,
       max_tokens: 400,
       stream: false,
+      ...reasoningOptions(),
     });
 
   for (const [index, provider] of chain.entries()) {
@@ -398,6 +417,7 @@ labels such as "title" or "keywords". Return one plain-text line only.`,
       temperature: 0,
       max_tokens: 400,
       stream: false,
+      ...reasoningOptions(),
     });
 
   for (const [index, provider] of chain.entries()) {
@@ -564,8 +584,9 @@ Customer question: ${question}`,
       // content. This is a ceiling, not a target - answer length is set by the
       // prompt - but too low a ceiling returns an empty completion, which is
       // indistinguishable here from the model having nothing to say.
-      max_tokens: 900,
+      max_tokens: 2500,
       stream: false,
+      ...reasoningOptions(),
     });
 
   // Walk the chain: a rate-limited free tier or a provider outage should cost
@@ -625,8 +646,14 @@ Customer question: ${question}`,
 export type GroundedAnswerChunk =
   | { type: "delta"; text: string }
   | { type: "done"; text: string }
-  /** Model returned NOT_ENOUGH_EVIDENCE; caller should fall back. */
-  | { type: "insufficient" };
+  /**
+   * No streamed answer. `declined` means the model read the evidence and said
+   * NOT_ENOUGH_EVIDENCE, so the honest reply is a decline. `failed` means no
+   * provider produced usable text (outage, timeout, or an empty completion
+   * from a reasoning model), which says nothing about the evidence, so the
+   * caller should retry another way before giving up.
+   */
+  | { type: "insufficient"; reason: "declined" | "failed" };
 
 /**
  * Number of leading characters held back before the first delta is emitted.
@@ -692,8 +719,9 @@ Customer question: ${question}`,
           temperature,
           // See the ceiling note in `generateGroundedAnswer`. Voice stays
           // tighter because a caller cannot skim a long spoken reply.
-          max_tokens: voice ? 600 : 900,
+          max_tokens: voice ? 1000 : 2500,
           stream: true,
+          ...reasoningOptions(),
         }),
         signal,
       });
@@ -717,7 +745,7 @@ Customer question: ${question}`,
   }
 
   if (!response?.body) {
-    yield { type: "insufficient" };
+    yield { type: "insufficient", reason: "failed" };
     return;
   }
 
@@ -727,7 +755,7 @@ Customer question: ${question}`,
   for await (const delta of readCompletionDeltas(response.body, signal)) {
     full += delta;
     if (full.includes("NOT_ENOUGH_EVIDENCE")) {
-      yield { type: "insufficient" };
+      yield { type: "insufficient", reason: "declined" };
       return;
     }
     // Hold the opening characters back until the sentinel is ruled out.
@@ -741,7 +769,7 @@ Customer question: ${question}`,
 
   const answer = full.trim();
   if (!answer) {
-    yield { type: "insufficient" };
+    yield { type: "insufficient", reason: "failed" };
     return;
   }
   if (emitted < full.length) {
@@ -855,6 +883,7 @@ ${covered || "- (none listed)"}`,
       temperature: 0.3,
       max_tokens: 220,
       stream: false,
+      ...reasoningOptions(),
     });
 
   for (const [index, provider] of chain.entries()) {

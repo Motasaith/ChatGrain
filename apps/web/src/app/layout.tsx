@@ -1,5 +1,6 @@
 import { ClerkProvider } from "@clerk/nextjs";
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -34,9 +35,20 @@ export const viewport: Viewport = {
   themeColor: "#f5f7f2",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
+  // The widget frame has no signed-in user and runs where third-party cookies
+  // are often blocked, so it renders without Clerk. Set by `proxy.ts`.
+  const publicSurface =
+    (await headers()).get("x-chatgrain-public") === "1";
+  if (publicSurface) {
+    return (
+      <html lang="en" className={`${geist.variable} ${geistMono.variable}`}>
+        <body>{children}</body>
+      </html>
+    );
+  }
   return (
     <html lang="en" className={`${geist.variable} ${geistMono.variable}`}>
       <body>
