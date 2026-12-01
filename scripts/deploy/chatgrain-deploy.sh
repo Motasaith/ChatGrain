@@ -23,6 +23,9 @@
 set -Eeuo pipefail
 # A forced-command session gets a minimal environment; pm2 and node live here.
 export PATH="/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH"
+# onnxruntime-node would otherwise try to fetch a CUDA build that no longer
+# exists (404), failing `npm ci`. The server has no GPU and does not need it.
+export ONNXRUNTIME_NODE_INSTALL_CUDA=skip
 
 APP=/var/www/chatgrain
 WEB="$APP/apps/web"
