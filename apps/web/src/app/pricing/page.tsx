@@ -19,7 +19,7 @@ const rows: Array<[string, (plan: (typeof plans)[number]) => React.ReactNode]> =
   ["AI replies / month", (p) => formatNumber(p.replies)],
   ["Content units", (p) => formatNumber(p.contentUnits)],
   ["Chatbots", (p) => p.chatbots],
-  ["Team members", (p) => p.members],
+  ["Team members (coming soon)", (p) => p.members],
   ["Automatic sync", (p) => p.autoSync],
   ["Manual sync", (p) => p.manualSync],
   ["Known-page verification", (p) => p.verification],

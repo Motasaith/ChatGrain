@@ -161,4 +161,5 @@ export const chatgrainGaps = [
   "Messaging channels such as WhatsApp, Instagram and Slack are not available yet; ChatGrain works through its website widget and voice calls.",
   "No CRM or help-desk integrations (HubSpot, Zendesk) yet; webhooks and custom API actions can connect your own systems.",
   "Document connectors such as Google Drive and Notion are not available yet; upload files or train on your website instead.",
+  "Team invitations are not available yet; each workspace is used by one account for now.",
 ];

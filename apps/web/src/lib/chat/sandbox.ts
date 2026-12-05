@@ -13,3 +13,13 @@
  * makes it true afterwards.
  */
 export const SANDBOX_CHANNEL = "admin_sandbox";
+
+/**
+ * The owner testing their own chatbot in the dashboard playground. Kept in
+ * the activity log (it is their conversation) but out of analytics, which
+ * describe visitors.
+ */
+export const PLAYGROUND_CHANNEL = "playground";
+
+/** Channels that are not real visitors and never count as traffic. */
+export const NON_VISITOR_CHANNELS = [SANDBOX_CHANNEL, PLAYGROUND_CHANNEL];
