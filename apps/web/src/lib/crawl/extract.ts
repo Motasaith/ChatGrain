@@ -363,6 +363,41 @@ export function productFacts(html: string): string {
   return [...new Set(lines)].join("\n");
 }
 
+/**
+ * Whether the HTML is a single product's page in a shop.
+ *
+ * Signals the shop software itself publishes, not theme markup: the Open Graph
+ * product type, schema.org Product data, WooCommerce's single-product body
+ * class and add-to-cart button, or a /product(s)/ URL that carries a cart form.
+ */
+export function looksLikeProductPage(html: string, pageUrl: URL): boolean {
+  if (/<meta[^>]+property=["']og:type["'][^>]+content=["'](?:og:)?product["']/i.test(html)) return true;
+  if (/<meta[^>]+content=["'](?:og:)?product["'][^>]+property=["']og:type["']/i.test(html)) return true;
+  if (/["']@type["']\s*:\s*(?:\[[^\]]*)?["'](?:Product|ProductGroup)["']/i.test(html)) return true;
+  if (/<body[^>]+class=["'][^"']*\bsingle-product\b/i.test(html)) return true;
+  if (/single_add_to_cart_button/i.test(html)) return true;
+  return (
+    /\/products?\/[^/]+\/?$/i.test(pageUrl.pathname) &&
+    /add[-_ ]?to[-_ ]?cart|addtocart|product-form/i.test(html)
+  );
+}
+
+/**
+ * Whether extracted text states a price anywhere.
+ *
+ * Deliberately broad: a currency symbol or code next to a number, in either
+ * order, or the "Price:" line `productFacts` writes. A false positive only
+ * skips one extra browser render; a false negative costs one.
+ */
+export function hasVisiblePrice(text: string): boolean {
+  return new RegExp(PRICE_PATTERN_SOURCE, "i").test(text);
+}
+
+const currencyCodes = "Rs\\.?|PKR|USD|EUR|GBP|INR|AED|SAR|CAD|AUD|NZD|SGD|MYR|BDT|LKR|NPR";
+/** Source of the price pattern, shared with the browser renderer's wait. */
+export const PRICE_PATTERN_SOURCE =
+  `(?:[$€£₹¥₨]|\\b(?:${currencyCodes}))\\s?\\d|\\d[\\d,.]*\\s?(?:[$€£₹¥₨]|(?:${currencyCodes})\\b)|\\bPrice:\\s*\\S*\\d`;
+
 export function extractPage(html: string, pageUrl: URL): ExtractedPage {
   const dom = new JSDOM(html, { url: pageUrl.href });
   const document = dom.window.document;
