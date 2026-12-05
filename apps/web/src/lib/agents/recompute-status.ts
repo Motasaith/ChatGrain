@@ -1,5 +1,5 @@
-import "server-only";
-
+// No "server-only" marker: the worker imports this, and that marker throws
+// outside the Next.js runtime (see lib/worker-imports.test.ts).
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { agents, crawlJobs, documents, sources } from "@/lib/db/schema";
@@ -40,8 +40,8 @@ export async function recomputeAgentStatus(agentId: string) {
   if (!agent) return null;
   if (agent.status === "paused" || agent.status === "error") return agent.status;
 
-  const [outstanding] = await db
-    .select({ value: sql<number>`count(*)::int` })
+  const outstandingJobs = await db
+    .select({ status: crawlJobs.status })
     .from(crawlJobs)
     .innerJoin(sources, eq(sources.id, crawlJobs.sourceId))
     .where(
@@ -50,16 +50,23 @@ export async function recomputeAgentStatus(agentId: string) {
         inArray(crawlJobs.status, [...OUTSTANDING]),
       ),
     );
+  const [indexed] = await db
+    .select({ value: sql<number>`count(*)::int` })
+    .from(documents)
+    .innerJoin(sources, eq(sources.id, documents.sourceId))
+    .where(eq(sources.agentId, agentId));
 
+  // A job waiting for someone to approve its page list is not training: no
+  // work happens until they do. Counting it kept an agent that was answering
+  // from thousands of pages marked "training" for a month because a re-sync
+  // review was never opened. It only means training for an agent with nothing
+  // indexed yet, where the review is the next step to having any answers.
+  const working = outstandingJobs.some((job) => job.status !== "awaiting_review");
+  const reviewing = outstandingJobs.some((job) => job.status === "awaiting_review");
   let next: "training" | "ready" | "draft";
-  if (outstanding?.value) {
+  if (working || (reviewing && !indexed?.value)) {
     next = "training";
   } else {
-    const [indexed] = await db
-      .select({ value: sql<number>`count(*)::int` })
-      .from(documents)
-      .innerJoin(sources, eq(sources.id, documents.sourceId))
-      .where(eq(sources.agentId, agentId));
     next = indexed?.value ? "ready" : "draft";
   }
 

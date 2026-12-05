@@ -24,6 +24,7 @@ import {
   tickets,
 } from "@/lib/db/schema";
 import { AppError, errorResponse, readJson } from "@/lib/http/errors";
+import { clientIp } from "@/lib/http/client-ip";
 import { rateLimit } from "@/lib/http/rate-limit";
 import {
   domainAllowed,
@@ -51,8 +52,7 @@ export async function POST(request: Request, context: RouteContext) {
   const startedAt = performance.now();
   try {
     const { agentId } = await context.params;
-    const forwarded = request.headers.get("x-forwarded-for");
-    const ip = forwarded?.split(",")[0]?.trim() || "local";
+    const ip = clientIp(request.headers);
     rateLimit(`${agentId}:${ip}`, 40, 60_000);
     const input = chatSchema.parse(await readJson(request, 100_000));
     const [agent] = await db
@@ -187,11 +187,15 @@ export async function POST(request: Request, context: RouteContext) {
         .where(inArray(messageAttachments.id, attachments.map(({ id }) => id)));
     }
     const [ticket] = await db
-      .select({ id: tickets.id })
+      .select({ id: tickets.id, status: tickets.status })
       .from(tickets)
       .where(eq(tickets.conversationId, conversation.id))
       .limit(1);
-    if (ticket) {
+    // Only a ticket still being worked holds the conversation for a person.
+    // Any ticket used to, so once a ticket was resolved the visitor's later
+    // questions in the same chat went to an empty operator queue and the bot
+    // never answered again.
+    if (ticket && ticket.status !== "resolved" && ticket.status !== "closed") {
       const now = new Date();
       await Promise.all([
         db

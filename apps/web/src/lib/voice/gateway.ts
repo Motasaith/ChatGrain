@@ -1,3 +1,4 @@
+import { clientIp } from "@/lib/http/client-ip";
 import { createServer, type IncomingMessage } from "node:http";
 import { and, eq } from "drizzle-orm";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -48,10 +49,8 @@ export function voiceEnabled() {
   return process.env.VOICE_ENABLED?.trim() !== "false";
 }
 
-function clientIp(request: IncomingMessage) {
-  const forwarded = request.headers["x-forwarded-for"];
-  const header = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  return header?.split(",")[0]?.trim() || request.socket.remoteAddress || "local";
+function requestIp(request: IncomingMessage) {
+  return clientIp(request.headers, request.socket.remoteAddress || "local");
 }
 
 export function startVoiceGateway() {
@@ -130,7 +129,7 @@ async function handleConnection(socket: WebSocket, request: IncomingMessage) {
     client.isAlive = true;
   });
 
-  const ip = clientIp(request);
+  const ip = requestIp(request);
   try {
     rateLimit(`voice:${ip}`, 12, 60_000);
   } catch {
