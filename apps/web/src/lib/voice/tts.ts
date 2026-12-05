@@ -148,10 +148,15 @@ export function warmSpeech() {
  */
 let fillerAudio: SpeechChunk[] | undefined;
 
+/**
+ * Off unless VOICE_FILLER names a phrase. Callers found a spoken "let me
+ * check" before every answer tiresome; the call screen shows a thinking
+ * animation for the wait instead.
+ */
 function fillerText() {
   const configured = process.env.VOICE_FILLER?.trim();
-  if (configured?.toLowerCase() === "off") return "";
-  return configured || "Sure, let me check.";
+  if (!configured || configured.toLowerCase() === "off") return "";
+  return configured;
 }
 
 async function prepareFiller() {

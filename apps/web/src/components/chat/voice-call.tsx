@@ -175,6 +175,7 @@ export function VoiceCallOverlay({
         >
           <span className="voice-orb-core" />
           <span className="voice-orb-ring" />
+          <span className="voice-orb-arc" />
           <div className="voice-bars">
             {Array.from({ length: BAR_COUNT }, (_, index) => {
               // Centre bars react most, giving a symmetric waveform shape.
@@ -202,7 +203,7 @@ export function VoiceCallOverlay({
               : status === "listening"
                 ? "Speak whenever you are ready"
                 : status === "thinking"
-                  ? "Working on your answer"
+                  ? "Finding your answer…"
                   : ""}
         </p>
       </div>

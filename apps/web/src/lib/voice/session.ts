@@ -333,8 +333,10 @@ export class VoiceSession {
       }
     };
 
+    let answerQueued = false;
     /** Serializes synthesis so sentences are spoken in order. */
     const enqueue = (text: string) => {
+      answerQueued = true;
       const previous = synthesisQueue[synthesisQueue.length - 1] ?? Promise.resolve();
       const next = previous.then(() => speak(text)).catch(() => undefined);
       synthesisQueue.push(next);
@@ -422,7 +424,13 @@ export class VoiceSession {
       // Shortcut branches never emit deltas, so nothing reached the chunker and
       // the whole answer still has to be spoken.
       if (tail) enqueue(tail);
-      else if (!audioStarted && answer) enqueue(answer);
+      // Checked against what was queued, not against audio having started:
+      // a filler phrase counts as audio, and keying on it left declines and
+      // other all-at-once answers unspoken. Only the first paragraph is read
+      // out; links and lists after it are for the screen.
+      else if (!answerQueued && answer) {
+        enqueue(answer.split(/\n\s*\n/)[0] ?? answer);
+      }
 
       this.deps.send({
         type: "answer",
