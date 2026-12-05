@@ -1,6 +1,10 @@
 import { desc, eq, sql } from "drizzle-orm";
 import type { Agent } from "@/lib/db/schema";
-import { answerQuestionStream, type AnswerHistoryMessage } from "@/lib/chat/answer";
+import {
+  answerQuestionStream,
+  smallTalkKind,
+  type AnswerHistoryMessage,
+} from "@/lib/chat/answer";
 import { db } from "@/lib/db/client";
 import { conversations, messages } from "@/lib/db/schema";
 import { logger } from "@/lib/observability/logger";
@@ -336,22 +340,36 @@ export class VoiceSession {
       synthesisQueue.push(next);
     };
 
-    // Spoken straight away, before search and the model have produced a word,
-    // so the caller hears that the question landed.
-    if (speaking && filler) {
-      synthesisQueue.push(
-        Promise.resolve().then(() => {
-          if (signal.aborted) return;
-          for (const { pcm, sampleRate } of filler) {
-            if (!audioStarted || sampleRate !== audioRate) {
-              audioStarted = true;
-              audioRate = sampleRate;
-              this.setState("speaking");
-              this.deps.send({ type: "audio_start", turnId, sampleRate });
-            }
-            this.deps.sendAudio(turnId, pcm);
-          }
-        }),
+    // Covers a real wait, and only a real wait. Played on every turn it was
+    // said in reply to "hello" too, and heard over and over it stopped
+    // sounding like someone checking and started sounding like a recording.
+    // So it never plays for small talk, and otherwise only if no answer audio
+    // has started after VOICE_FILLER_DELAY_MS (default one second).
+    let fillerTimer: ReturnType<typeof setTimeout> | undefined;
+    if (speaking && filler && !smallTalkKind(question)) {
+      const delay = Number(process.env.VOICE_FILLER_DELAY_MS?.trim());
+      fillerTimer = setTimeout(
+        () => {
+          fillerTimer = undefined;
+          // Only into an empty queue: once any answer audio is queued or
+          // playing, the caller is no longer waiting.
+          if (signal.aborted || audioStarted || synthesisQueue.length) return;
+          synthesisQueue.push(
+            Promise.resolve().then(() => {
+              if (signal.aborted) return;
+              for (const { pcm, sampleRate } of filler) {
+                if (!audioStarted || sampleRate !== audioRate) {
+                  audioStarted = true;
+                  audioRate = sampleRate;
+                  this.setState("speaking");
+                  this.deps.send({ type: "audio_start", turnId, sampleRate });
+                }
+                this.deps.sendAudio(turnId, pcm);
+              }
+            }),
+          );
+        },
+        Number.isFinite(delay) && delay >= 0 ? delay : 1_000,
       );
     }
 
@@ -421,6 +439,7 @@ export class VoiceSession {
       await persist(answer, grounded, citations);
       this.setState("listening");
     } finally {
+      if (fillerTimer) clearTimeout(fillerTimer);
       // A barge-in returns early from the block above. The caller's question is
       // already stored, so without this the conversation history - and the
       // operator's view of it - would show a question with no reply at all.
