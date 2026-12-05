@@ -121,7 +121,18 @@ export async function withSynthesisSlot<T>(
 }
 
 export function warmSpeech() {
-  if (!ttsLocal() || !ttsEnabled()) return;
+  if (!ttsEnabled()) return;
+  if (!ttsLocal()) {
+    // A speech server (Piper) needs no model loading here; only the filler
+    // phrase is made once, and retried shortly if the server is still starting.
+    const attempt = (left: number) =>
+      prepareFiller().catch((error) => {
+        if (left > 0) setTimeout(() => attempt(left - 1), 5_000);
+        else logger.warn({ error }, "Filler phrase could not be prepared");
+      });
+    void attempt(6);
+    return;
+  }
   void loadKokoro()
     .then(() => prepareFiller())
     .catch((error) =>
@@ -147,8 +158,11 @@ async function prepareFiller() {
   const text = fillerText();
   if (!text || fillerAudio) return;
   const chunks: SpeechChunk[] = [];
-  for await (const chunk of synthesizeSpeech(text)) chunks.push(chunk);
-  fillerAudio = chunks.length ? chunks : undefined;
+  for await (const chunk of synthesizeSpeech(text, { noFallback: true })) {
+    chunks.push(chunk);
+  }
+  if (!chunks.length) throw new Error("speech server returned no audio");
+  fillerAudio = chunks;
 }
 
 /** The cached filler phrase, or nothing if it is off or not ready yet. */
@@ -370,9 +384,18 @@ async function* synthesizeLocally(
   }
 }
 
+/**
+ * When the speech server cannot be reached, speak with the in-process Kokoro
+ * model instead of leaving the caller in silence. Slower, but it answers.
+ * TTS_FALLBACK_LOCAL=off disables it.
+ */
+function fallBackToLocal() {
+  return process.env.TTS_FALLBACK_LOCAL?.trim().toLowerCase() !== "off";
+}
+
 export async function* synthesizeSpeech(
   text: string,
-  { signal }: { signal?: AbortSignal } = {},
+  { signal, noFallback = false }: { signal?: AbortSignal; noFallback?: boolean } = {},
 ): AsyncGenerator<SpeechChunk> {
   const spoken = speakableText(text);
   if (!spoken) return;
@@ -382,6 +405,7 @@ export async function* synthesizeSpeech(
   }
   const baseUrl = ttsBaseUrl();
   if (!baseUrl) return;
+  const fallback = !noFallback && fallBackToLocal();
 
   let response: Response;
   try {
@@ -403,12 +427,15 @@ export async function* synthesizeSpeech(
       signal,
     });
   } catch (error) {
-    if (!signal?.aborted) logger.warn({ error }, "Speech synthesis request failed");
+    if (signal?.aborted) return;
+    logger.warn({ error }, "Speech synthesis request failed");
+    if (fallback) yield* synthesizeLocally(spoken, signal);
     return;
   }
 
   if (!response.ok || !response.body) {
     logger.warn({ status: response.status }, "Speech synthesis request failed");
+    if (fallback) yield* synthesizeLocally(spoken, signal);
     return;
   }
 
