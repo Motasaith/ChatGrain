@@ -7,6 +7,7 @@ import { agents, crawlJobs, sources } from "@/lib/db/schema";
 import { errorResponse, readJson } from "@/lib/http/errors";
 import { recordAudit } from "@/lib/observability/audit";
 import { validatePublicUrl } from "@/lib/security/public-url";
+import { defaultAllowedDomains } from "@/lib/security/widget-token";
 import { enforceCrawlPageLimit } from "@/lib/usage/limits";
 
 const websiteSourceSchema = z.object({
@@ -24,7 +25,7 @@ export async function POST(request: Request, context: RouteContext) {
   const requestId = crypto.randomUUID();
   try {
     const { agentId } = await context.params;
-    const { context: workspace } = await requireAgent(agentId);
+    const { agent, context: workspace } = await requireAgent(agentId);
     const input = websiteSourceSchema.parse(await readJson(request));
     const pageLimit = enforceCrawlPageLimit(
       input.pageLimit,
@@ -69,7 +70,16 @@ export async function POST(request: Request, context: RouteContext) {
         .returning();
       await tx
         .update(agents)
-        .set({ status: "training", updatedAt: new Date() })
+        .set({
+          status: "training",
+          // A chatbot created without a website (files only) is open to any
+          // site. Its first website becomes its lock; an owner who already
+          // chose domains keeps their own list.
+          ...(agent.allowedDomains.length
+            ? {}
+            : { allowedDomains: defaultAllowedDomains(url) }),
+          updatedAt: new Date(),
+        })
         .where(eq(agents.id, agentId));
       return { source, job };
     });

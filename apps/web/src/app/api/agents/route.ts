@@ -9,6 +9,7 @@ import { errorResponse, readJson } from "@/lib/http/errors";
 import { defaultLlmModel } from "@/lib/llm/client";
 import { recordAudit } from "@/lib/observability/audit";
 import { validatePublicUrl } from "@/lib/security/public-url";
+import { defaultAllowedDomains } from "@/lib/security/widget-token";
 import { enforceCrawlPageLimit } from "@/lib/usage/limits";
 
 const createAgentSchema = z.object({
@@ -54,6 +55,9 @@ export async function POST(request: Request) {
           name: input.name,
           description: input.description,
           status: websiteUrl ? "training" : "draft",
+          // Locked to its own site from the start; the owner can add more
+          // domains in the widget settings.
+          allowedDomains: websiteUrl ? defaultAllowedDomains(websiteUrl) : [],
           systemPrompt: defaultAgentSystemPrompt({
             agentName: input.name,
             websiteUrl: websiteUrl?.origin,

@@ -45,6 +45,23 @@ export function isSoftNotFound(html: string) {
   );
 }
 
+/**
+ * A not-found page recognised from its text rather than its title.
+ *
+ * Single-page apps answer every URL with HTTP 200 and the site's normal
+ * title, then draw "404 Page not found" in script. The title check above
+ * cannot see that, so once rendering worked, deleted blog posts were indexed
+ * as pages whose whole content was the error message. Only short pages
+ * qualify: a long article that mentions a 404 is still an article.
+ */
+export function isSoftNotFoundText(text: string) {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length > 600) return false;
+  return /\b404\b[^.]{0,40}(?:not found|error)|\bpage not found\b|\bpage (?:you(?:'|’)re|you are) looking for (?:does(?:n(?:'|’)t| not) exist|(?:could|can)(?:n(?:'|’)t| not) be found|was not found|has been (?:moved|removed|deleted))/i.test(
+    compact,
+  );
+}
+
 function absoluteUrl(value: string | undefined, base: URL) {
   if (!value) return undefined;
   try {

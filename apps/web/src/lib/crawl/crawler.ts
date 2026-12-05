@@ -14,6 +14,7 @@ import {
   extractPage,
   hasVisiblePrice,
   isSoftNotFound,
+  isSoftNotFoundText,
   looksLikeProductPage,
   type ExtractedPage,
   type SiteBrand,
@@ -894,6 +895,15 @@ export async function crawlWebsite({
           "Price render failed; keeping the fetched page",
         );
       }
+    }
+    // Checked again on what was finally extracted: a script-drawn 404 only
+    // exists after rendering, and its title looks like any other page.
+    if (isSoftNotFoundText(page.text)) {
+      throw new AppError(
+        "PAGE_NOT_FOUND",
+        "The page shows a \"page not found\" message, so it was not indexed.",
+        404,
+      );
     }
     return {
       page,

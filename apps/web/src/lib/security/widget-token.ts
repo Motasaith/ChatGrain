@@ -20,7 +20,11 @@ function signingKey() {
 }
 
 export function normalizeHost(value: string) {
-  const input = value.trim().toLowerCase();
+  // The wildcard is stripped before parsing. URL() accepts "*" in a hostname,
+  // so "*.example.com" used to come back unchanged and the suffix check below
+  // compared against ".*.example.com": every wildcard entry matched nothing
+  // and the customer's widget was refused on every page it was meant for.
+  const input = value.trim().toLowerCase().replace(/^\*\./, "");
   if (!input) return "";
   try {
     return new URL(input.includes("://") ? input : `https://${input}`).hostname;
@@ -39,6 +43,18 @@ export function domainAllowed(host: string, allowedDomains: string[]) {
         normalizedHost.endsWith(`.${normalizedEntry}`))
     );
   });
+}
+
+/**
+ * The domains a new chatbot accepts by default: the site it was trained on,
+ * with and without subdomains (so both example.com and www.example.com work).
+ *
+ * An empty list means "any website", which let anyone paste a customer's
+ * embed code into their own site and spend that customer's replies.
+ */
+export function defaultAllowedDomains(siteUrl: URL) {
+  const base = siteUrl.hostname.toLowerCase().replace(/^www\./, "");
+  return [base, `*.${base}`];
 }
 
 export async function createWidgetToken(agentId: string, host: string) {
