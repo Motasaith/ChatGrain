@@ -19,8 +19,8 @@ const columns: Array<[string, Array<[string, string]>]> = [
       ["Documentation", "/docs"],
       ["Getting started", "/docs/getting-started"],
       ["Billing and limits", "/docs/billing-and-limits"],
-      ["Compare", "/compare"],
-      ["Chatbase alternative", "/compare/chatbase"],
+      ["Alternatives", "/alternatives"],
+      ["Chatbase alternative", "/alternatives/chatbase"],
     ],
   ],
   [

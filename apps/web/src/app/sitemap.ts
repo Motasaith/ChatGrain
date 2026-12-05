@@ -12,12 +12,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
     ["/features", 0.8],
     ["/use-cases", 0.7],
     ["/docs", 0.8],
-    ["/compare", 0.7],
+    ["/alternatives", 0.7],
     ["/about", 0.5],
     ["/contact", 0.5],
     ["/security", 0.5],
     ...docs.map((doc): [string, number] => [`/docs/${doc.slug}`, 0.6]),
-    ...competitors.map((c): [string, number] => [`/compare/${c.slug}`, 0.6]),
+    ...competitors.map((c): [string, number] => [`/alternatives/${c.slug}`, 0.6]),
     ...legalPages.map((page): [string, number] => [`/${page.slug}`, 0.3]),
   ];
   return pages.map(([path, priority]) => ({

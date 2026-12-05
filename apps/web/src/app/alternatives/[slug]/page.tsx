@@ -17,7 +17,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return {
     title: `ChatGrain vs ${competitor.name}: ${competitor.name} alternative`,
     description: `Compare ChatGrain and ${competitor.name} on price, free plan, allowances, branding and website sync. ChatGrain starts at $15/mo with 3 months free.`,
-    alternates: { canonical: `/compare/${competitor.slug}` },
+    alternates: { canonical: `/alternatives/${competitor.slug}` },
   };
 }
 

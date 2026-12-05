@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   title: "ChatGrain vs Chatbase, SiteGPT, DocsBot and more",
   description:
     "An honest comparison of ChatGrain with Chatbase, SiteGPT, DocsBot AI, Chatling, CustomGPT.ai and Wonderchat: prices, free plans, allowances, branding and sync.",
-  alternates: { canonical: "/compare" },
+  alternates: { canonical: "/alternatives" },
 };
 
 const starter = plans.find((plan) => plan.id === "starter")!;
@@ -45,7 +45,7 @@ export default function ComparePage() {
               {competitors.map((competitor) => (
                 <tr key={competitor.slug}>
                   <th scope="row">
-                    <Link href={`/compare/${competitor.slug}`}>{competitor.name}</Link>
+                    <Link href={`/alternatives/${competitor.slug}`}>{competitor.name}</Link>
                   </th>
                   <td>{competitor.entryPrice}</td>
                   <td>{competitor.freeOption}</td>
@@ -65,7 +65,7 @@ export default function ComparePage() {
         <h2 className="site-h2">Detailed comparisons</h2>
         <div className="docs-card-grid">
           {competitors.map((competitor) => (
-            <Link key={competitor.slug} href={`/compare/${competitor.slug}`} className="docs-card">
+            <Link key={competitor.slug} href={`/alternatives/${competitor.slug}`} className="docs-card">
               <b>ChatGrain vs {competitor.name}</b>
               <span>{competitor.entryPrice}</span>
               <ArrowRight size={15} aria-hidden />
