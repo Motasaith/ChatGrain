@@ -12,7 +12,9 @@ import {
 import {
   extractBrand,
   extractPage,
+  hasVisiblePrice,
   isSoftNotFound,
+  looksLikeProductPage,
   type ExtractedPage,
   type SiteBrand,
 } from "./extract";
@@ -110,6 +112,12 @@ export type CrawlResult = {
   discovered: number;
   /** The circuit breaker ended the run, rather than the queue emptying. */
   stoppedEarly: boolean;
+  /** Pages that timed out and were retried alone with a long wait. */
+  slowPages: number;
+  /** Of those, pages that still never answered and were not indexed. */
+  slowPagesLost: number;
+  /** Product pages indexed without any price, even after rendering. */
+  missingPrices: number;
   /** A page was read well enough to identify the site, rather than guessed. */
   brandDetected: boolean;
   /** Every in-scope URL this run queued, for the review list. */
@@ -358,6 +366,52 @@ function crawlConcurrency() {
   return Math.min(24, Math.floor(configured));
 }
 
+function boundedEnv(name: string, fallback: number, min: number, max: number) {
+  const configured = Number(process.env[name]?.trim());
+  if (!process.env[name]?.trim() || !Number.isFinite(configured)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(configured)));
+}
+
+/**
+ * How long one page may take. Documented in `.env.example` for a long time but
+ * hardcoded at 15 seconds, so raising it for a slow customer changed nothing.
+ */
+export function crawlTimeoutMs() {
+  return boundedEnv("CRAWL_TIMEOUT_MS", 15_000, 1_000, 60_000);
+}
+
+/** Largest page accepted, also documented but previously ignored. */
+export function crawlMaxBytes() {
+  return boundedEnv("CRAWL_MAX_BYTES", 5_000_000, 500_000, 20_000_000);
+}
+
+/** The longest anyone waits for one page, on the final slow-page pass. */
+function slowPageTimeoutMs() {
+  return boundedEnv("CRAWL_SLOW_TIMEOUT_MS", 60_000, 1_000, 120_000);
+}
+/** Pages fetched at once after a host has shown it is slow. */
+const SLOW_HOST_CONCURRENCY = 2;
+/**
+ * Most pages given the long, one-at-a-time second chance. A site where every
+ * page times out is down, not slow, and 60 seconds each would hold the worker
+ * for an hour.
+ */
+const SLOW_PAGE_RETRY_LIMIT = 40;
+
+/** A fetch that ran out of time, as opposed to one the host refused. */
+export function isTimeoutError(error: unknown) {
+  if (error instanceof AppError) return error.code === "CRAWL_SLOW";
+  if (!(error instanceof Error)) return false;
+  const cause = (error as Error & { cause?: unknown }).cause;
+  return (
+    error.name === "TimeoutError" ||
+    (cause instanceof Error && cause.name === "TimeoutError") ||
+    /UND_ERR_(?:HEADERS|BODY)_TIMEOUT|ETIMEDOUT/.test(
+      `${(error as Error & { code?: string }).code ?? ""} ${cause instanceof Error ? (cause as Error & { code?: string }).code ?? "" : ""}`,
+    )
+  );
+}
+
 const ignoredExtension =
   /\.(?:jpe?g|png|gif|webp|avif|svg|ico|pdf|zip|gz|rar|mp4|mp3|mov|avi|webm|woff2?|ttf|eot|css|js|xml)$/i;
 /**
@@ -557,7 +611,7 @@ function matchesPath(
 async function fetchHtml(
   url: URL,
   fetchPublic: SafeFetcher,
-  retries = 3,
+  { timeoutMs = crawlTimeoutMs(), retries = 3 } = {},
 ) {
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
@@ -565,8 +619,8 @@ async function fetchHtml(
     await takeRequestSlot();
     try {
       const { response, finalUrl } = await fetchPublic(url, {
-        timeoutMs: 15_000,
-        maxBytes: 3_000_000,
+        timeoutMs,
+        maxBytes: crawlMaxBytes(),
       });
       if (!response.ok) {
         if (BACKPRESSURE_STATUSES.has(response.status)) {
@@ -604,6 +658,17 @@ async function fetchHtml(
       return { html: await response.text(), finalUrl };
     } catch (error) {
       lastError = error;
+      // A page that ran out of time is not retried straight away. Asking a
+      // struggling shared host for the same slow page three more times, while
+      // the rest of the batch does the same, is what tips it over. The crawl
+      // retries it later, alone, with a longer wait.
+      if (isTimeoutError(error)) {
+        throw new AppError(
+          "CRAWL_SLOW",
+          `The page took longer than ${Math.round(timeoutMs / 1_000)} seconds to respond.`,
+          504,
+        );
+      }
       if (attempt < retries) {
         await new Promise((resolve) =>
           setTimeout(resolve, 500 * 2 ** attempt),
@@ -721,180 +786,338 @@ export async function crawlWebsite({
   let blockedCount = 0;
   let stoppedEarly = false;
 
-  try {
-    while (queue.length && pages.length < limit) {
-      const batch = queue.splice(
-        0,
-        Math.min(crawlConcurrency(), limit - pages.length),
-      );
-      const results = await Promise.allSettled(
-        batch.map(async (value) => {
-          const requestedUrl = new URL(value);
-          if (
-            requestedUrl.origin !== root.origin ||
-            blockedUrls.has(requestedUrl.href) ||
-            isInfrastructureUrl(requestedUrl) ||
-            !allowedByRobots(requestedUrl) ||
-            !matchesPath(requestedUrl, includePaths, excludePaths)
-          ) {
-            // Skipped on purpose, never fetched. Reporting it as a failure made
-            // a shop whose sitemap lists its tag archives look as though most
-            // of the site had broken.
-            return { skipped: true as const };
-          }
-          const fetched = await fetchHtml(requestedUrl, fetchPublic);
-          let html = fetched.html;
-          let finalUrl = fetched.finalUrl;
-          // The filters above ran on the URL we asked for. A redirect can land
-          // somewhere they would have rejected - observed live on chatgrain.com,
-          // where /dashboard 302s to /sign-in and the login page was indexed as
-          // though it were site content. Re-check where we actually arrived.
-          const landedUrl = new URL(finalUrl);
-          if (
-            landedUrl.origin !== root.origin ||
-            !allowedByRobots(landedUrl) ||
-            !matchesPath(landedUrl, includePaths, excludePaths)
-          ) {
-            throw new AppError(
-              "REDIRECTED_AWAY",
-              `Redirected to an excluded location (${landedUrl.pathname}).`,
-              422,
-            );
-          }
-          if (isSoftNotFound(html)) {
-            throw new AppError(
-              "PAGE_NOT_FOUND",
-              "The sitemap URL resolves to a not-found page.",
-              404,
-            );
-          }
-          let page = extractPage(html, finalUrl);
-          if (needsBrowserRendering(html, page.text, renderJs)) {
-            const rendered = await browserRenderer.render(finalUrl);
-            html = rendered.html;
-            finalUrl = rendered.finalUrl;
-            page = extractPage(html, finalUrl);
-          }
-          return {
-            page,
-            brand: extractBrand(html, finalUrl),
-          };
-        }),
-      );
+  /**
+   * Pages that ran out of time. Not failures yet: they get a second chance
+   * once the rest of the batch is done, one at a time and with a long wait,
+   * which is how a slow shared host can actually answer.
+   */
+  const slowUrls: string[] = [];
+  /** Set by the first timeout; the rest of the run is gentler with this host. */
+  let slowHost = false;
+  let pageTimeoutMs = crawlTimeoutMs();
+  /** Pages that took the slow pass, and how many of those never answered. */
+  let slowPages = 0;
+  let slowPagesLost = 0;
+  /** Product pages indexed without any price, even after rendering. */
+  let missingPrices = 0;
+  const canRender = renderJs !== "never" && browserRenderer.available();
+  /**
+   * Some shops never show prices ("request a quote"). After a handful of
+   * product pages where rendering found no price either, stop paying for a
+   * browser on every product page.
+   */
+  let priceRenders = 0;
+  let priceRenderHits = 0;
+  const priceRenderWorthwhile = () =>
+    canRender && (priceRenders < 5 || priceRenderHits > 0);
 
-      for (let index = 0; index < results.length; index += 1) {
-        processed += 1;
-        const result = results[index];
-        if (result.status === "rejected") {
-          const reason =
-            result.reason instanceof Error
-              ? result.reason.message
-              : "Unknown crawl error";
-          consecutiveFailures += 1;
-          if (
-            result.reason instanceof AppError &&
-            result.reason.code === "CRAWL_RATE_LIMITED"
-          ) {
-            blockedCount += 1;
-          }
-          failures.push({ url: batch[index], reason });
-          onPage?.({
-            url: batch[index],
-            outcome: blockedCount > 0 ? "blocked" : "failed",
-            reason,
-          });
-          continue;
-        }
-        consecutiveFailures = 0;
-        if (result.value && "skipped" in result.value) {
-          onPage?.({
-            url: batch[index],
-            outcome: "blocked",
-            reason:
-              "Skipped: not a content page (account, cart, tag archive, pagination or an excluded path), or robots.txt disallows it.",
-          });
-          continue;
-        }
-        if (!result.value) {
-          onPage?.({
-            url: batch[index],
-            outcome: "failed",
-            reason: "The page returned no usable response.",
-          });
-          continue;
-        }
-        const { page, brand: pageBrand } = result.value;
-        brand ??= pageBrand;
-        // Outcomes below are recorded against the page's final URL, so a URL
-        // that redirected would otherwise leave no trace and the totals would
-        // not add up to the number of URLs tried. Recording the redirect makes
-        // every processed URL account for itself.
-        if (page.url !== batch[index]) {
-          onPage?.({
-            url: batch[index],
-            outcome: "redirected",
-            title: page.title,
-            reason: `Redirected to ${page.url}`,
-          });
-        }
-        if (page.text.length < 120) {
-          onPage?.({
-            url: page.url,
-            outcome: "thin",
-            title: page.title,
-            reason: `Only ${page.text.length} characters of text were extracted.`,
-          });
-        } else if (contentHashes.has(page.contentHash)) {
-          onPage?.({
-            url: page.url,
-            outcome: "duplicate",
-            title: page.title,
-            reason: "Identical content was already indexed from another URL.",
-          });
-        } else {
-          contentHashes.add(page.contentHash);
-          pages.push(page);
-          onPage?.({ url: page.url, outcome: "indexed", title: page.title });
-        }
-        for (const link of page.links) {
-          if (queued.size >= limit * 8) break;
-          const next = new URL(link);
-          if (
-            next.origin !== root.origin ||
-            queued.has(next.href) ||
-            blockedUrls.has(next.href) ||
-            isInfrastructureUrl(next) ||
-            !allowedByRobots(next) ||
-            !matchesPath(next, includePaths, excludePaths)
-          ) {
-            continue;
-          }
-          if (!followLinks) {
-            // Noted for the next review, not crawled now. Capped so a site that
-            // links to thousands of unseen pages cannot grow this without
-            // bound between one review and the next.
-            if (newUrls.size < 10_000) newUrls.add(next.href);
-            continue;
-          }
-          queued.add(next.href);
-          queue.push(next.href);
-        }
-        // Links have served their purpose once the queue is extended, and
-        // indexing never reads them. Holding tens of thousands of URL strings
-        // for the whole run is pure overhead on a large site.
-        page.links = [];
-      }
-      await onProgress?.({
-        discovered: queued.size,
-        processed,
+  const loadPage = async (value: string, timeoutMs: number, retries: number) => {
+    const requestedUrl = new URL(value);
+    if (
+      requestedUrl.origin !== root.origin ||
+      blockedUrls.has(requestedUrl.href) ||
+      isInfrastructureUrl(requestedUrl) ||
+      !allowedByRobots(requestedUrl) ||
+      !matchesPath(requestedUrl, includePaths, excludePaths)
+    ) {
+      // Skipped on purpose, never fetched. Reporting it as a failure made
+      // a shop whose sitemap lists its tag archives look as though most
+      // of the site had broken.
+      return { skipped: true as const };
+    }
+    const fetched = await fetchHtml(requestedUrl, fetchPublic, {
+      timeoutMs,
+      retries,
+    });
+    let html = fetched.html;
+    let finalUrl = fetched.finalUrl;
+    // The filters above ran on the URL we asked for. A redirect can land
+    // somewhere they would have rejected - observed live on chatgrain.com,
+    // where /dashboard 302s to /sign-in and the login page was indexed as
+    // though it were site content. Re-check where we actually arrived.
+    const landedUrl = new URL(finalUrl);
+    if (
+      landedUrl.origin !== root.origin ||
+      !allowedByRobots(landedUrl) ||
+      !matchesPath(landedUrl, includePaths, excludePaths)
+    ) {
+      throw new AppError(
+        "REDIRECTED_AWAY",
+        `Redirected to an excluded location (${landedUrl.pathname}).`,
+        422,
+      );
+    }
+    if (isSoftNotFound(html)) {
+      throw new AppError(
+        "PAGE_NOT_FOUND",
+        "The sitemap URL resolves to a not-found page.",
+        404,
+      );
+    }
+    let page = extractPage(html, finalUrl);
+    const productPage = looksLikeProductPage(html, finalUrl);
+    if (needsBrowserRendering(html, page.text, renderJs)) {
+      const rendered = await browserRenderer.render(finalUrl, {
+        timeoutMs,
+        waitForPrice: productPage,
       });
-
-      // Once a host is refusing us, every further request is useless and is
-      // more evidence for whatever is doing the refusing. Stop and report.
-      if (consecutiveFailures >= CIRCUIT_BREAKER_FAILURES) {
-        stoppedEarly = true;
-        break;
+      html = rendered.html;
+      finalUrl = rendered.finalUrl;
+      page = extractPage(html, finalUrl);
+    } else if (
+      productPage &&
+      !hasVisiblePrice(page.text) &&
+      priceRenderWorthwhile()
+    ) {
+      // The silent failure: a product page with plenty of text, so nothing
+      // looked wrong, but the price is filled in by script after load and
+      // the page was indexed without it. The assistant then told shoppers
+      // the price was unknown. Render it and wait for the price to appear.
+      priceRenders += 1;
+      try {
+        const rendered = await browserRenderer.render(finalUrl, {
+          timeoutMs,
+          waitForPrice: true,
+        });
+        const renderedPage = extractPage(rendered.html, rendered.finalUrl);
+        if (hasVisiblePrice(renderedPage.text)) {
+          priceRenderHits += 1;
+          html = rendered.html;
+          finalUrl = rendered.finalUrl;
+          page = renderedPage;
+        }
+      } catch (error) {
+        // The fetched page is still good content; a failed render only
+        // means the price stays missing, which is reported below.
+        logger.debug(
+          { url: finalUrl.href, error: error instanceof Error ? error.message : error },
+          "Price render failed; keeping the fetched page",
+        );
       }
+    }
+    return {
+      page,
+      brand: extractBrand(html, finalUrl),
+      priceMissing: productPage && !hasVisiblePrice(page.text),
+    };
+  };
+
+  type LoadResult = PromiseSettledResult<Awaited<ReturnType<typeof loadPage>>>;
+
+  /**
+   * Records one URL's outcome. With `deferSlow`, a timeout is parked for the
+   * slow pass instead of being reported, and the host is treated as slow from
+   * then on: fewer pages at once and twice the wait.
+   */
+  const record = (url: string, result: LoadResult, deferSlow: boolean) => {
+    if (result.status === "rejected") {
+      if (deferSlow && isTimeoutError(result.reason)) {
+        if (!slowHost) {
+          slowHost = true;
+          pageTimeoutMs = Math.min(slowPageTimeoutMs(), pageTimeoutMs * 2);
+          logger.info(
+            { rootUrl: root.href, pageTimeoutMs },
+            "Slow host: lowering concurrency and waiting longer per page",
+          );
+        }
+        slowUrls.push(url);
+        consecutiveFailures += 1;
+        return;
+      }
+      processed += 1;
+      const reason =
+        result.reason instanceof Error
+          ? result.reason.message
+          : "Unknown crawl error";
+      consecutiveFailures += 1;
+      const refused =
+        result.reason instanceof AppError &&
+        result.reason.code === "CRAWL_RATE_LIMITED";
+      if (refused) blockedCount += 1;
+      failures.push({ url, reason });
+      onPage?.({
+        url,
+        // Judged per page. This read `blockedCount > 0`, so after one refusal
+        // every later timeout or 404 in the run was reported as "blocked" and
+        // the customer was sent to their firewall for a broken link.
+        outcome: refused ? "blocked" : "failed",
+        reason,
+      });
+      return;
+    }
+    processed += 1;
+    consecutiveFailures = 0;
+    if (result.value && "skipped" in result.value) {
+      onPage?.({
+        url,
+        outcome: "blocked",
+        reason:
+          "Skipped: not a content page (account, cart, tag archive, pagination or an excluded path), or robots.txt disallows it.",
+      });
+      return;
+    }
+    if (!result.value) {
+      onPage?.({
+        url,
+        outcome: "failed",
+        reason: "The page returned no usable response.",
+      });
+      return;
+    }
+    const { page, brand: pageBrand, priceMissing } = result.value;
+    brand ??= pageBrand;
+    // Outcomes below are recorded against the page's final URL, so a URL
+    // that redirected would otherwise leave no trace and the totals would
+    // not add up to the number of URLs tried. Recording the redirect makes
+    // every processed URL account for itself.
+    if (page.url !== url) {
+      onPage?.({
+        url,
+        outcome: "redirected",
+        title: page.title,
+        reason: `Redirected to ${page.url}`,
+      });
+    }
+    if (page.text.length < 120) {
+      onPage?.({
+        url: page.url,
+        outcome: "thin",
+        title: page.title,
+        reason: canRender
+          ? `Only ${page.text.length} characters of text were extracted.`
+          : `Only ${page.text.length} characters of text were extracted. The page may need JavaScript to show its content.`,
+      });
+    } else if (contentHashes.has(page.contentHash)) {
+      onPage?.({
+        url: page.url,
+        outcome: "duplicate",
+        title: page.title,
+        reason: "Identical content was already indexed from another URL.",
+      });
+    } else {
+      contentHashes.add(page.contentHash);
+      pages.push(page);
+      if (priceMissing) missingPrices += 1;
+      onPage?.({
+        url: page.url,
+        outcome: "indexed",
+        title: page.title,
+        reason: priceMissing
+          ? "Indexed, but no price was found on this product page. Answers about its price will say it is unknown."
+          : undefined,
+      });
+    }
+    for (const link of page.links) {
+      if (queued.size >= limit * 8) break;
+      const next = new URL(link);
+      if (
+        next.origin !== root.origin ||
+        queued.has(next.href) ||
+        blockedUrls.has(next.href) ||
+        isInfrastructureUrl(next) ||
+        !allowedByRobots(next) ||
+        !matchesPath(next, includePaths, excludePaths)
+      ) {
+        continue;
+      }
+      if (!followLinks) {
+        // Noted for the next review, not crawled now. Capped so a site that
+        // links to thousands of unseen pages cannot grow this without
+        // bound between one review and the next.
+        if (newUrls.size < 10_000) newUrls.add(next.href);
+        continue;
+      }
+      queued.add(next.href);
+      queue.push(next.href);
+    }
+    // Links have served their purpose once the queue is extended, and
+    // indexing never reads them. Holding tens of thousands of URL strings
+    // for the whole run is pure overhead on a large site.
+    page.links = [];
+  };
+
+  /**
+   * The second chance for pages that timed out: one at a time, a long wait,
+   * no quick retries. Gives up after three timeouts in a row, because then
+   * the host is down rather than slow.
+   */
+  const slowPass = async () => {
+    const retry = slowUrls.splice(0, slowUrls.length);
+    const budget = Math.max(0, SLOW_PAGE_RETRY_LIMIT - slowPages);
+    let timeoutsInARow = 0;
+    let answered = 0;
+    for (const [index, url] of retry.entries()) {
+      const giveUp =
+        index >= budget ||
+        timeoutsInARow >= 3 ||
+        pages.length >= limit;
+      if (giveUp) {
+        processed += 1;
+        slowPagesLost += 1;
+        const reason =
+          pages.length >= limit
+            ? "Not retried: the page limit was reached first."
+            : `The page did not respond within ${Math.round(pageTimeoutMs / 1_000)} seconds, and the site was too slow to retry every page.`;
+        failures.push({ url, reason });
+        onPage?.({ url, outcome: "failed", reason });
+        continue;
+      }
+      slowPages += 1;
+      const [result] = await Promise.allSettled([
+        loadPage(url, slowPageTimeoutMs(), 0),
+      ]);
+      const timedOut =
+        result.status === "rejected" && isTimeoutError(result.reason);
+      timeoutsInARow = timedOut ? timeoutsInARow + 1 : 0;
+      if (timedOut) slowPagesLost += 1;
+      else answered += 1;
+      record(url, result, false);
+      await onProgress?.({ discovered: queued.size, processed });
+    }
+    return answered;
+  };
+
+  try {
+    while (true) {
+      while (queue.length && pages.length < limit) {
+        const batch = queue.splice(
+          0,
+          Math.min(
+            slowHost
+              ? Math.min(SLOW_HOST_CONCURRENCY, crawlConcurrency())
+              : crawlConcurrency(),
+            limit - pages.length,
+          ),
+        );
+        const timeoutMs = pageTimeoutMs;
+        const results = await Promise.allSettled(
+          batch.map((value) => loadPage(value, timeoutMs, 3)),
+        );
+        for (let index = 0; index < results.length; index += 1) {
+          record(batch[index], results[index], true);
+        }
+        await onProgress?.({
+          discovered: queued.size,
+          processed,
+        });
+
+        // Once a host is refusing us, every further request is useless and is
+        // more evidence for whatever is doing the refusing. Stop and report.
+        if (consecutiveFailures >= CIRCUIT_BREAKER_FAILURES) {
+          stoppedEarly = true;
+          break;
+        }
+      }
+      if (!slowUrls.length || blockedCount > 0) break;
+      const answered = await slowPass();
+      // The breaker tripped on timeouts, but the slow pass got answers: the
+      // site is slow, not down, so carry on through the rest of the queue at
+      // the slower pace instead of abandoning it.
+      if (stoppedEarly && answered > 0) {
+        stoppedEarly = false;
+        consecutiveFailures = 0;
+      }
+      if (stoppedEarly || !queue.length || pages.length >= limit) break;
     }
 
     if (!pages.length) {
@@ -933,6 +1156,9 @@ export async function crawlWebsite({
        * crawl that gave up reported a clean success over a partial site.
        */
       stoppedEarly,
+      slowPages,
+      slowPagesLost,
+      missingPrices,
       /** Whether any page was read well enough to identify the site. */
       brandDetected: Boolean(brand),
       discoveredUrls: [...queued],

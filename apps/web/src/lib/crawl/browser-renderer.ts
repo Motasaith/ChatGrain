@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { chromium, type Browser, type BrowserContext } from "playwright-core";
 import { AppError } from "@/lib/http/errors";
 import { validatePublicUrl } from "@/lib/security/public-url";
+import { PRICE_PATTERN_SOURCE } from "./extract";
 
 const minimumUsefulText = 120;
 
@@ -108,10 +109,24 @@ export function needsBrowserRendering(
   return CLIENT_RENDERED_MARKERS.some((marker) => marker.test(html));
 }
 
+export type RenderOptions = {
+  /** Longer than the configured default, for a host already known to be slow. */
+  timeoutMs?: number;
+  /**
+   * Keep waiting until a price appears, not just any text. Shop themes fill
+   * the price in after the page loads (variable products, currency switchers),
+   * so "the page has text" arrives before the one fact a shopper asks about.
+   */
+  waitForPrice?: boolean;
+};
+
 export type BrowserRenderer = {
   render: (
     url: URL,
+    options?: RenderOptions,
   ) => Promise<{ html: string; finalUrl: URL }>;
+  /** Whether a browser is installed at all, checked without launching it. */
+  available: () => boolean;
   close: () => Promise<void>;
 };
 
@@ -204,8 +219,13 @@ export function createBrowserRenderer({
   }
 
   return {
-    render: (url) =>
+    available: () => Boolean(browserCandidates()),
+    render: (url, options = {}) =>
       withSlot(async () => {
+        const timeoutMs = Math.min(
+          60_000,
+          Math.max(renderTimeoutMs, options.timeoutMs ?? 0),
+        );
         await validatePublicUrl(url.href, { allowPrivate });
         const context = await getContext();
         let lastError: unknown;
@@ -214,7 +234,7 @@ export function createBrowserRenderer({
           try {
             const response = await page.goto(url.href, {
               waitUntil: "domcontentloaded",
-              timeout: renderTimeoutMs,
+              timeout: timeoutMs,
             });
             if (response && !response.ok()) {
               throw new AppError(
@@ -225,7 +245,7 @@ export function createBrowserRenderer({
             }
             await page
               .waitForFunction(
-                (minimumLength) => {
+                ({ minimumLength, pricePattern }) => {
                   const root =
                     document.querySelector("main, article") ??
                     document.body;
@@ -236,11 +256,20 @@ export function createBrowserRenderer({
                     text.length >= minimumLength &&
                     !/^(loading|please wait|initializing)[.!…]*$/i.test(
                       text,
-                    )
+                    ) &&
+                    (!pricePattern ||
+                      new RegExp(pricePattern, "i").test(
+                        document.body?.innerText ?? "",
+                      ))
                   );
                 },
-                minimumUsefulText,
-                { timeout: renderTimeoutMs },
+                {
+                  minimumLength: minimumUsefulText,
+                  pricePattern: options.waitForPrice
+                    ? PRICE_PATTERN_SOURCE
+                    : "",
+                },
+                { timeout: timeoutMs },
               )
               .catch(() => undefined);
             const finalUrl = await validatePublicUrl(page.url(), {

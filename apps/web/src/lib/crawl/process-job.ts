@@ -776,19 +776,27 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
         // "Some of it" is not "all of it". A run the circuit breaker ended, or
         // one that could never read a page well enough to identify the site,
         // is reported as partial so the operator can decide whether to retry.
-        status: result.stoppedEarly || !result.brandDetected
-          ? "partial"
-          : "succeeded",
+        status:
+          result.stoppedEarly || !result.brandDetected || result.slowPagesLost > 0
+            ? "partial"
+            : "succeeded",
         errorCode: result.stoppedEarly
           ? "CRAWL_STOPPED_EARLY"
           : !result.brandDetected
             ? "CRAWL_BRAND_UNKNOWN"
-            : null,
+            : result.slowPagesLost > 0
+              ? "CRAWL_SLOW_PAGES"
+              : null,
+        // Shown to the customer, so it says what happened and what they can
+        // do. It used to tell them to lower CRAWL_CONCURRENCY, a server
+        // setting only we can change.
         errorMessage: result.stoppedEarly
-          ? `The site stopped responding after ${result.failures.length} failed requests, so ${result.pages.length} pages were indexed and the rest were not reached. Retrying with a lower CRAWL_CONCURRENCY often helps.`
+          ? `The site stopped responding after ${result.failures.length} failed requests, so ${result.pages.length} pages were indexed and the rest were not reached. This is usually a firewall, a security plugin or an overloaded host. Try syncing again later, or ask your host to allow the ChatGrainBot user agent.`
           : !result.brandDetected
             ? "No page could be read well enough to detect the site name, logo or colours. The defaults were used."
-            : null,
+            : result.slowPagesLost > 0
+              ? `${result.slowPagesLost} ${result.slowPagesLost === 1 ? "page was" : "pages were"} too slow to load even after waiting up to a minute, so ${result.slowPagesLost === 1 ? "it was" : "they were"} not indexed. Your website host is responding slowly; sync again later to pick ${result.slowPagesLost === 1 ? "it" : "them"} up.`
+              : null,
         phase: "done",
         progress: 100,
         // The same meaning it carried throughout the run: URLs found and

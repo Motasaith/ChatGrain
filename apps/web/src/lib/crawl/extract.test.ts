@@ -3,7 +3,9 @@ import {
   chooseExtraction,
   extractBrand,
   extractPage,
+  hasVisiblePrice,
   isSoftNotFound,
+  looksLikeProductPage,
 } from "./extract";
 
 const pageUrl = new URL("https://example.com/docs/start");
@@ -254,5 +256,33 @@ describe("Readability fallback", () => {
     // The descriptions are the part that was being lost, not the headings.
     expect(page.text).toContain("Google Takeout mailbox archives");
     expect(page.text).toContain("convert them to JPEG or PNG");
+  });
+});
+
+describe("product pages without a price", () => {
+  const shop = new URL("https://shop.example/product/blue-mug/");
+
+  it("recognises shop product pages from the signals the shop software publishes", () => {
+    expect(looksLikeProductPage('<meta property="og:type" content="product">', shop)).toBe(true);
+    expect(looksLikeProductPage('<body class="home single-product woocommerce">', shop)).toBe(true);
+    expect(looksLikeProductPage('<script type="application/ld+json">{"@type":"Product","name":"Mug"}</script>', shop)).toBe(true);
+    expect(looksLikeProductPage('<form class="product-form"><button>Add to cart</button></form>', new URL("https://x.myshopify.com/products/mug"))).toBe(true);
+  });
+
+  it("does not treat articles or a cart link on a blog as products", () => {
+    expect(looksLikeProductPage('<article><h1>How to pick a mug</h1></article>', new URL("https://shop.example/blog/mugs"))).toBe(false);
+    expect(looksLikeProductPage('<a href="/cart">Add to cart</a>', new URL("https://shop.example/about"))).toBe(false);
+  });
+
+  it("finds prices in the usual currency formats", () => {
+    for (const text of ["Now $19.99", "Rs. 2,500", "PKR 4500", "2,500 PKR", "€12", "Price: USD 40", "1.299,00 €", "₹ 999"]) {
+      expect(hasVisiblePrice(text), text).toBe(true);
+    }
+  });
+
+  it("does not mistake plain numbers for a price", () => {
+    for (const text of ["Free shipping over 3 items", "Model 2024, 12 colours", "Select options"]) {
+      expect(hasVisiblePrice(text), text).toBe(false);
+    }
   });
 });
