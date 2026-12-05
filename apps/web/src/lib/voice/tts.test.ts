@@ -75,3 +75,21 @@ describe("SpeechChunker", () => {
     expect(chunker.flush()).toBeNull();
   });
 });
+
+describe("withSynthesisSlot", () => {
+  it("runs at most TTS_CONCURRENCY jobs at once and serves first phrases first", async () => {
+    process.env.TTS_CONCURRENCY = "1";
+    const { withSynthesisSlot } = await import("./tts");
+    const order: string[] = [];
+    let release!: () => void;
+    const blocker = withSynthesisSlot(1, () => new Promise<void>((resolve) => { release = resolve; }));
+    const later = withSynthesisSlot(1, async () => { order.push("later sentence"); });
+    const first = withSynthesisSlot(0, async () => { order.push("first phrase"); });
+    // The blocker starts on a later tick, once its slot is granted.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    await Promise.all([blocker, later, first]);
+    expect(order).toEqual(["first phrase", "later sentence"]);
+    delete process.env.TTS_CONCURRENCY;
+  });
+});

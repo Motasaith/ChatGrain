@@ -21,6 +21,7 @@ import {
   SpeechChunker,
   synthesizeSpeech,
   ttsEnabled,
+  withSynthesisSlot,
 } from "@/lib/voice/tts";
 
 /** Hard cap on one utterance so a stuck client cannot exhaust memory. */
@@ -295,8 +296,17 @@ export class VoiceSession {
     }> = [];
 
     let audioRate = 0;
+    let spokenChunks = 0;
     const speak = async (text: string) => {
       if (!speaking || signal.aborted) return;
+      // The first phrase of a turn is what the caller is waiting on, so it is
+      // made ahead of other calls' later sentences.
+      const priority = spokenChunks === 0 ? 0 : 1;
+      spokenChunks += 1;
+      await withSynthesisSlot(priority, () => speakNow(text));
+    };
+    const speakNow = async (text: string) => {
+      if (signal.aborted) return;
       // Counted in characters, because that is what a hosted speech service
       // charges for. Recorded before synthesis rather than after: the cost is
       // incurred by asking, and a caller interrupting halfway through does not

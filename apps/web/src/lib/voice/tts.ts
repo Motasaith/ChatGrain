@@ -73,6 +73,53 @@ type SplitterStream = {
  * awaits the same promise, and a failure here is not worth interrupting the
  * call for - the turn will surface it.
  */
+/**
+ * Fair access to the speech model across simultaneous calls.
+ *
+ * Kokoro runs on the server's CPU inside this one process, and every call
+ * shares it. Unlimited, three callers speaking at once each slowed to below
+ * real time and their audio stuttered. Now at most TTS_CONCURRENCY pieces of
+ * speech are made at once (default 2 on a 4-core server), and a caller's first
+ * phrase of a turn always goes ahead of everyone's later sentences, so each
+ * caller starts hearing an answer quickly and no one waits behind another
+ * caller's long reply.
+ */
+type SlotWaiter = { priority: number; order: number; grant: () => void };
+const slotWaiters: SlotWaiter[] = [];
+let slotsInUse = 0;
+let slotOrder = 0;
+
+function synthesisConcurrency() {
+  const configured = Number(process.env.TTS_CONCURRENCY?.trim());
+  return Number.isInteger(configured) && configured > 0 ? configured : 2;
+}
+
+function grantNextSlot() {
+  while (slotsInUse < synthesisConcurrency() && slotWaiters.length) {
+    slotWaiters.sort((a, b) => a.priority - b.priority || a.order - b.order);
+    const next = slotWaiters.shift()!;
+    slotsInUse += 1;
+    next.grant();
+  }
+}
+
+/** Runs `work` once a synthesis slot is free; lower priority goes first. */
+export async function withSynthesisSlot<T>(
+  priority: number,
+  work: () => Promise<T>,
+): Promise<T> {
+  await new Promise<void>((grant) => {
+    slotWaiters.push({ priority, order: slotOrder++, grant });
+    grantNextSlot();
+  });
+  try {
+    return await work();
+  } finally {
+    slotsInUse -= 1;
+    grantNextSlot();
+  }
+}
+
 export function warmSpeech() {
   if (!ttsLocal() || !ttsEnabled()) return;
   void loadKokoro()
