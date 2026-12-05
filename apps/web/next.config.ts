@@ -3,6 +3,17 @@ import type { NextConfig } from "next";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 
 const nextConfig: NextConfig = {
+  /**
+   * The comparison pages moved from /compare to /alternatives because the
+   * crawler skips any /compare path (a shop's product-compare page), which kept
+   * them out of our own support agent's knowledge.
+   */
+  async redirects() {
+    return [
+      { source: "/compare", destination: "/alternatives", permanent: true },
+      { source: "/compare/:slug", destination: "/alternatives/:slug", permanent: true },
+    ];
+  },
   outputFileTracingExcludes: {
     "/*": ["./.data/**/*"],
   },

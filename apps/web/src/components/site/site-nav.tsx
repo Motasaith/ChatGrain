@@ -12,7 +12,7 @@ export const siteLinks: Array<[label: string, href: string]> = [
   ["Pricing", "/pricing"],
   ["Use cases", "/use-cases"],
   ["Docs", "/docs"],
-  ["Compare", "/compare"],
+  ["Alternatives", "/alternatives"],
 ];
 
 /** Spinner swap for links into the dashboard, which renders slowly. */
