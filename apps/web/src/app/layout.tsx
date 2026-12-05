@@ -22,7 +22,7 @@ export const metadata: Metadata = {
     template: "%s · ChatGrain",
   },
   description:
-    "Build fast, grounded AI support agents from your website and documents. Self-hosted, private, and yours.",
+    "AI support agents trained on your website and documents. Answers with sources, voice calls and human handoff, fully hosted. Plans from $15 a month, 3 months free.",
   applicationName: "ChatGrain",
   metadataBase: new URL(
     process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000",

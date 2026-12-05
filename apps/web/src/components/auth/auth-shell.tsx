@@ -71,8 +71,8 @@ export function AuthShell({
               <small>Every answer stays grounded</small>
             </span>
             <span>
-              <b>Self-hosted</b>
-              <small>Your data stays under control</small>
+              <b>3 months free</b>
+              <small>Every premium feature, no card needed</small>
             </span>
           </div>
         </div>
