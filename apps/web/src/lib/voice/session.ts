@@ -11,7 +11,11 @@ import {
   type ServerMessage,
   type VoiceState,
 } from "@/lib/voice/protocol";
-import { sttEnabled, transcribeUtterance } from "@/lib/voice/stt";
+import {
+  sttEnabled,
+  transcribeUtterance,
+  TranscriptionError,
+} from "@/lib/voice/stt";
 import { SpeechChunker, synthesizeSpeech, ttsEnabled } from "@/lib/voice/tts";
 
 /** Hard cap on one utterance so a stuck client cannot exhaust memory. */
@@ -191,10 +195,26 @@ export class VoiceSession {
 
     let question = input.text?.trim() ?? "";
     if (!question && input.pcm) {
-      question = await transcribeUtterance(input.pcm, {
-        language: this.deps.locale,
-        signal,
-      });
+      try {
+        question = await transcribeUtterance(input.pcm, {
+          language: this.deps.locale,
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) return;
+        if (!(error instanceof TranscriptionError)) throw error;
+        // The caller spoke and was not heard. Saying so is the difference
+        // between a call that recovers and one that sits on "listening"
+        // forever while every question disappears.
+        this.deps.send({
+          type: "error",
+          code: "STT_FAILED",
+          message:
+            "Sorry, I couldn't catch that. Please say it again, or type your question.",
+        });
+        this.setState("listening");
+        return;
+      }
       if (signal.aborted) return;
       if (!question) {
         // Silence or noise: quietly return to listening rather than making the
