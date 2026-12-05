@@ -11,6 +11,7 @@ import {
   tickets,
 } from "@/lib/db/schema";
 import { AppError, errorResponse, readJson } from "@/lib/http/errors";
+import { clientIp } from "@/lib/http/client-ip";
 import { rateLimit } from "@/lib/http/rate-limit";
 import {
   domainAllowed,
@@ -33,7 +34,7 @@ const schema = z.object({
 export async function POST(request: Request) {
   const requestId = crypto.randomUUID();
   try {
-    rateLimit(`lead:${request.headers.get("x-forwarded-for") || "local"}`, 10, 60_000);
+    rateLimit(`lead:${clientIp(request.headers)}`, 10, 60_000);
     const input = schema.parse(await readJson(request, 30_000));
     const [agent] = await db
       .select({

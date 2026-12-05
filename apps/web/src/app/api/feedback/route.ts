@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "@/lib/db/client";
 import { feedback, messages } from "@/lib/db/schema";
 import { AppError, errorResponse, readJson } from "@/lib/http/errors";
+import { clientIp } from "@/lib/http/client-ip";
 import { rateLimit } from "@/lib/http/rate-limit";
 
 const schema = z.object({
@@ -15,7 +16,7 @@ const schema = z.object({
 export async function POST(request: Request) {
   const requestId = crypto.randomUUID();
   try {
-    rateLimit(`feedback:${request.headers.get("x-forwarded-for") || "local"}`, 60, 60_000);
+    rateLimit(`feedback:${clientIp(request.headers)}`, 60, 60_000);
     const input = schema.parse(await readJson(request, 20_000));
     const [message] = await db
       .select({ id: messages.id, role: messages.role })

@@ -1,8 +1,9 @@
-import { and, count, eq, lt, ne, notInArray, sql } from "drizzle-orm";
+import { and, count, eq, lt, ne, notExists, notInArray, sql } from "drizzle-orm";
 import { getAdminEmails } from "@/lib/auth/admin-emails";
 import { db } from "@/lib/db/client";
 import {
   adminSessions,
+  agents,
   auditLogs,
   memberships,
   systemLogs,
@@ -104,6 +105,18 @@ export async function cleanupInactiveUsers({
   const conditions = [
     lt(users.lastSeenAt, cutoff),
     eq(users.retentionExempt, false),
+    // Only abandoned sign-ups. "Has not logged in" is not "has left": on a
+    // hosted service the owner sets the chatbot up once and it keeps
+    // answering visitors for months without anyone opening the dashboard.
+    // This used to delete such users together with their workspaces and live
+    // chatbots. Anyone belonging to a workspace that has a chatbot is kept.
+    notExists(
+      db
+        .select({ one: sql`1` })
+        .from(memberships)
+        .innerJoin(agents, eq(agents.workspaceId, memberships.workspaceId))
+        .where(eq(memberships.userId, users.id)),
+    ),
   ];
   if (adminEmails.length) {
     conditions.push(notInArray(users.email, adminEmails));

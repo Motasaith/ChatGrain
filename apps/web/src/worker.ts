@@ -7,11 +7,13 @@ import {
   isNotNull,
   isNull,
   like,
+  lt,
   lte,
   sql,
 } from "drizzle-orm";
 import { cleanupInactiveUsers } from "@/lib/admin/retention";
 import { ensureHomepageAgent } from "@/lib/agents/homepage-agent";
+import { recomputeAgentStatus } from "@/lib/agents/recompute-status";
 import { processCrawlJob } from "@/lib/crawl/process-job";
 import { db } from "@/lib/db/client";
 import {
@@ -48,6 +50,65 @@ let stopping = false;
 let lastRefreshScan = 0;
 let lastRetentionScan = 0;
 let lastStaleScan = 0;
+let lastReviewExpiryScan = 0;
+
+/**
+ * Closes page-list reviews nobody acted on.
+ *
+ * A sync that stops for review waits for a person. Nothing ever ended that
+ * wait, and while it lasts the source is not "ready", so scheduled syncs skip
+ * it: one unopened review froze a source for a month. After
+ * CRAWL_REVIEW_EXPIRY_DAYS (default 14) the review is closed, the chatbot keeps
+ * answering from what it already has, and scheduled syncs resume.
+ */
+async function expireStaleReviews() {
+  if (Date.now() - lastReviewExpiryScan < 60 * 60 * 1000) return;
+  lastReviewExpiryScan = Date.now();
+  const configured = Number(process.env.CRAWL_REVIEW_EXPIRY_DAYS ?? 14);
+  const days = Number.isFinite(configured) && configured >= 1 ? configured : 14;
+  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const expired = await db
+    .update(crawlJobs)
+    .set({
+      status: "cancelled",
+      errorCode: "REVIEW_EXPIRED",
+      errorMessage: `Nobody approved the page list within ${days} days, so this sync was closed. The chatbot keeps answering from its existing content. Start a new sync to try again.`,
+      finishedAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(crawlJobs.status, "awaiting_review"),
+        lt(crawlJobs.updatedAt, cutoff),
+      ),
+    )
+    .returning({ id: crawlJobs.id, sourceId: crawlJobs.sourceId });
+  for (const job of expired) {
+    const [indexed] = await db
+      .select({ value: sql<number>`count(*)::int` })
+      .from(documents)
+      .where(eq(documents.sourceId, job.sourceId));
+    const [source] = await db
+      .update(sources)
+      .set({
+        // A source with content goes back to normal scheduling. One that never
+        // indexed anything is left visibly stopped rather than deleted, so the
+        // customer can still find it and start again.
+        status: indexed?.value ? "ready" : "cancelled",
+        updatedAt: new Date(),
+      })
+      .where(eq(sources.id, job.sourceId))
+      .returning({ agentId: sources.agentId });
+    if (source) await recomputeAgentStatus(source.agentId);
+  }
+  if (expired.length) {
+    logger.info({ count: expired.length, days }, "Expired unreviewed crawl jobs");
+    await recordSystemLog("info", "Expired unreviewed crawl jobs", {
+      count: expired.length,
+      days,
+    });
+  }
+}
 
 async function heartbeat() {
   // Resident set, not heap: the memory that kills this process lives outside
@@ -579,6 +640,7 @@ async function run() {
       try {
         await scheduleRefreshes();
         await runRetentionCleanup();
+        await expireStaleReviews();
         await discardCancelledJobs();
         await recoverStaleJobs();
         const job = await claimJob();
