@@ -145,6 +145,18 @@ type IntentHistoryMessage = {
  * correct. `LLM_REASONING_EFFORT=off` sends nothing, for providers that reject
  * the field.
  */
+/**
+ * Reasoning for spoken answers. A caller hears silence for as long as the
+ * model thinks, and a voice reply is one or two sentences from evidence that
+ * is already in front of it, so thinking is off unless VOICE_REASONING_EFFORT
+ * turns it back on.
+ */
+export function voiceReasoningOptions(): { reasoning_effort?: string } {
+  const configured = process.env.VOICE_REASONING_EFFORT?.trim().toLowerCase();
+  if (configured === "off") return {};
+  return { reasoning_effort: configured || "none" };
+}
+
 export function reasoningOptions(): { reasoning_effort?: string } {
   const configured = process.env.LLM_REASONING_EFFORT?.trim().toLowerCase();
   if (configured === "off" || configured === "none") return {};
@@ -721,7 +733,7 @@ Customer question: ${question}`,
           // tighter because a caller cannot skim a long spoken reply.
           max_tokens: voice ? 1000 : 2500,
           stream: true,
-          ...reasoningOptions(),
+          ...(voice ? voiceReasoningOptions() : reasoningOptions()),
         }),
         signal,
       });

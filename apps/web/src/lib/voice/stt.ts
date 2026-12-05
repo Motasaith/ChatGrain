@@ -50,7 +50,12 @@ export function transcriptionLanguage(
   { openAiCompatible }: { openAiCompatible: boolean },
 ) {
   const forced = process.env.WHISPER_LANGUAGE?.trim().toLowerCase();
-  const value = forced || (openAiCompatible ? "" : requested?.trim().toLowerCase());
+  // A bare code ("en", "ur") is an explicit choice - a retry after a wrong
+  // detection - and is honoured; a browser locale ("en-US") is not.
+  const explicit = /^[a-z]{2,3}$/i.test(requested?.trim() ?? "")
+    ? requested!.trim().toLowerCase()
+    : "";
+  const value = forced || explicit || (openAiCompatible ? "" : requested?.trim().toLowerCase());
   if (!value || value === "auto") return undefined;
   const base = value.split(/[-_]/)[0];
   return /^[a-z]{2,3}$/.test(base) ? base : undefined;
@@ -63,14 +68,78 @@ export function transcriptionLanguage(
  * the whisper context carry-over so a mid-utterance call cannot poison the
  * final transcription.
  */
+/**
+ * What Whisper writes when it is given noise instead of speech. On a call
+ * these arrive after the caller stops talking, from a television or a room,
+ * and each one used to be answered as if it were a question.
+ */
+const NOISE_TRANSCRIPTS = new Set([
+  "", "you", "thank you", "thanks", "thank you very much", "thanks for watching",
+  "thank you for watching", "bye", "bye bye", "okay", "ok", "so", "uh", "um",
+  "hmm", "music", "applause", "subtitles by the amara org community",
+]);
+
+export function isNoiseTranscript(text: string) {
+  const plain = text.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, " ").replace(/\s+/g, " ").trim();
+  return NOISE_TRANSCRIPTS.has(plain);
+}
+
+type VerboseTranscription = {
+  text?: string;
+  language?: string;
+  segments?: Array<{ no_speech_prob?: number; avg_logprob?: number }>;
+};
+
+/**
+ * True when Whisper's own scores say the clip was not speech: every segment
+ * judged probably silent, or decoded with very low confidence.
+ */
+export function looksLikeNoise(payload: VerboseTranscription) {
+  const segments = payload.segments ?? [];
+  if (!segments.length) return false;
+  const silent = segments.every((segment) => (segment.no_speech_prob ?? 0) > 0.6);
+  const meanLogprob =
+    segments.reduce((sum, segment) => sum + (segment.avg_logprob ?? 0), 0) /
+    segments.length;
+  return silent || meanLogprob < -1.1;
+}
+
+const LANGUAGE_CODES: Record<string, string> = {
+  english: "en", urdu: "ur", hindi: "hi", punjabi: "pa", arabic: "ar",
+};
+
+/**
+ * Languages a call may be transcribed in (WHISPER_ALLOWED_LANGUAGES, codes,
+ * default "en,ur"). Detection on a few seconds of accented English often
+ * picks Hindi and writes the words in Devanagari, which nothing downstream can
+ * search; such a clip is transcribed again in an allowed language.
+ */
+export function retryLanguage(detected: string | undefined) {
+  const allowed = (process.env.WHISPER_ALLOWED_LANGUAGES?.trim() || "en,ur")
+    .split(",").map((value) => value.trim().toLowerCase()).filter(Boolean);
+  if (!allowed.length || !detected) return undefined;
+  const code = LANGUAGE_CODES[detected.toLowerCase()] ?? detected.toLowerCase();
+  if (allowed.includes(code)) return undefined;
+  // Spoken Hindi and Urdu are the same language; only the script differs.
+  if ((code === "hi" || code === "pa") && allowed.includes("ur")) return "ur";
+  return allowed[0];
+}
+
 export async function transcribeUtterance(
   pcm: Uint8Array,
   {
     language,
     partial = false,
     signal,
-  }: { language?: string; partial?: boolean; signal?: AbortSignal } = {},
-) {
+    prompt,
+  }: {
+    language?: string;
+    partial?: boolean;
+    signal?: AbortSignal;
+    /** Words the speaker is likely to use: the business and product names. */
+    prompt?: string;
+  } = {},
+): Promise<string> {
   const baseUrl = whisperBaseUrl();
   if (!baseUrl) return "";
 
@@ -86,7 +155,12 @@ export async function transcribeUtterance(
     new Blob([wav as unknown as BlobPart], { type: "audio/wav" }),
     "utterance.wav",
   );
-  body.append("response_format", "json");
+  const modelName0 = process.env.WHISPER_MODEL_NAME?.trim();
+  // OpenAI-style services return per-segment confidence and the detected
+  // language with verbose_json; both are needed to drop noise and to catch a
+  // wrong language. whisper.cpp keeps the plain format it supports.
+  body.append("response_format", modelName0 ? "verbose_json" : "json");
+  if (modelName0 && prompt?.trim()) body.append("prompt", prompt.trim().slice(0, 400));
 
   // whisper.cpp infers the model from how the server was started and accepts
   // `language=auto`. OpenAI-compatible services (Groq, OpenAI) require a model
@@ -94,6 +168,7 @@ export async function transcribeUtterance(
   const modelName = process.env.WHISPER_MODEL_NAME?.trim();
   if (modelName) body.append("model", modelName);
 
+  // An explicit language (a retry, or WHISPER_LANGUAGE) is used as given.
   const chosen = transcriptionLanguage(language, {
     openAiCompatible: Boolean(modelName),
   });
@@ -134,13 +209,19 @@ export async function transcribeUtterance(
     }
     const contentType = response.headers.get("content-type") || "";
     if (contentType.includes("application/json")) {
-      const payload = (await response.json()) as {
-        text?: string;
+      const payload = (await response.json()) as VerboseTranscription & {
         transcription?: string;
       };
-      return cleanTranscript(payload.text || payload.transcription || "");
+      if (looksLikeNoise(payload)) return "";
+      const retry = language ? undefined : retryLanguage(payload.language);
+      if (retry && !partial) {
+        return transcribeUtterance(pcm, { language: retry, signal, prompt });
+      }
+      const text = cleanTranscript(payload.text || payload.transcription || "");
+      return isNoiseTranscript(text) ? "" : text;
     }
-    return cleanTranscript(await response.text());
+    const text = cleanTranscript(await response.text());
+    return isNoiseTranscript(text) ? "" : text;
   } catch (error) {
     if (signal?.aborted) return "";
     if (error instanceof TranscriptionError) throw error;

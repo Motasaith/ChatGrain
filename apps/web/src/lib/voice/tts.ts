@@ -75,9 +75,38 @@ type SplitterStream = {
  */
 export function warmSpeech() {
   if (!ttsLocal() || !ttsEnabled()) return;
-  void loadKokoro().catch((error) =>
-    logger.warn({ error }, "Speech model could not be preloaded"),
-  );
+  void loadKokoro()
+    .then(() => prepareFiller())
+    .catch((error) =>
+      logger.warn({ error }, "Speech model could not be preloaded"),
+    );
+}
+
+/**
+ * A short phrase spoken the moment a question is understood, from audio made
+ * once at start-up. Search and the model take one to two seconds, and silence
+ * of that length on a call reads as the line having dropped. Set VOICE_FILLER
+ * to change the words, or to "off".
+ */
+let fillerAudio: SpeechChunk[] | undefined;
+
+function fillerText() {
+  const configured = process.env.VOICE_FILLER?.trim();
+  if (configured?.toLowerCase() === "off") return "";
+  return configured || "Sure, let me check.";
+}
+
+async function prepareFiller() {
+  const text = fillerText();
+  if (!text || fillerAudio) return;
+  const chunks: SpeechChunk[] = [];
+  for await (const chunk of synthesizeSpeech(text)) chunks.push(chunk);
+  fillerAudio = chunks.length ? chunks : undefined;
+}
+
+/** The cached filler phrase, or nothing if it is off or not ready yet. */
+export function readyFiller(): SpeechChunk[] | undefined {
+  return fillerText() ? fillerAudio : undefined;
 }
 
 let kokoroPromise: Promise<KokoroModel> | undefined;
@@ -207,6 +236,20 @@ export class SpeechChunker {
       this.buffer = this.buffer.slice(boundaryEnd);
       this.released += 1;
       return trimmed;
+    }
+
+    // The first chunk also breaks at a comma. Synthesis runs at about half
+    // real time on this CPU, so "Yes, we have several earbuds under three
+    // thousand rupees." costs two seconds before the caller hears anything,
+    // where "Yes, we have several earbuds," costs one.
+    if (this.released === 0) {
+      const comma = this.buffer.indexOf(", ", 18);
+      if (comma !== -1 && comma < this.maxChunkChars) {
+        const candidate = this.buffer.slice(0, comma + 1).trim();
+        this.buffer = this.buffer.slice(comma + 1);
+        this.released += 1;
+        return candidate;
+      }
     }
 
     // No usable sentence end, but the buffer has outgrown a comfortable chunk:

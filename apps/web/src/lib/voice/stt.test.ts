@@ -30,3 +30,40 @@ describe("transcriptionLanguage", () => {
     expect(transcriptionLanguage("not a language", { openAiCompatible: false })).toBeUndefined();
   });
 });
+
+describe("noise handling", () => {
+  it("drops what Whisper writes for noise", async () => {
+    const { isNoiseTranscript } = await import("./stt");
+    expect(isNoiseTranscript("Thank you.")).toBe(true);
+    expect(isNoiseTranscript(" you")).toBe(true);
+    expect(isNoiseTranscript("Thanks for watching!")).toBe(true);
+    expect(isNoiseTranscript("Thank you, what is the price of the earbuds?")).toBe(false);
+  });
+
+  it("treats clips Whisper itself scores as silent or garbled as noise", async () => {
+    const { looksLikeNoise } = await import("./stt");
+    expect(looksLikeNoise({ segments: [{ no_speech_prob: 0.9, avg_logprob: -0.3 }] })).toBe(true);
+    expect(looksLikeNoise({ segments: [{ no_speech_prob: 0.1, avg_logprob: -1.6 }] })).toBe(true);
+    expect(looksLikeNoise({ segments: [{ no_speech_prob: 0.05, avg_logprob: -0.25 }] })).toBe(false);
+    expect(looksLikeNoise({})).toBe(false);
+  });
+});
+
+describe("retryLanguage", () => {
+  it("keeps English and Urdu, the default allowed languages", async () => {
+    const { retryLanguage } = await import("./stt");
+    expect(retryLanguage("english")).toBeUndefined();
+    expect(retryLanguage("urdu")).toBeUndefined();
+  });
+
+  it("re-reads Hindi-detected speech as Urdu, and anything else as English", async () => {
+    const { retryLanguage } = await import("./stt");
+    expect(retryLanguage("hindi")).toBe("ur");
+    expect(retryLanguage("welsh")).toBe("en");
+  });
+
+  it("honours an explicit bare code as a retry language", async () => {
+    const { transcriptionLanguage } = await import("./stt");
+    expect(transcriptionLanguage("en", { openAiCompatible: true })).toBe("en");
+  });
+});

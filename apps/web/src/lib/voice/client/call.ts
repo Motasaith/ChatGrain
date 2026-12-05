@@ -66,8 +66,16 @@ export function voiceSocketUrl() {
   return `ws://${window.location.hostname}:${port}/voice`;
 }
 
+/**
+ * How long the caller must keep talking over the agent before it stops. Long
+ * enough that a cough or a background voice does not count, short enough that
+ * a real interruption still feels immediate.
+ */
+const BARGE_IN_CONFIRM_MS = 450;
+
 export class VoiceCall {
   private socket?: WebSocket;
+  private bargeInTimer?: ReturnType<typeof setTimeout>;
   private capture?: MicrophoneCapture;
   private readonly player: PcmPlayer;
   private audioTurn = 0;
@@ -200,15 +208,28 @@ export class VoiceCall {
           }
         },
         onSpeechStart: () => {
-          // Barge-in: cut the agent off locally first so it goes quiet
-          // immediately, then tell the server to abandon the turn.
-          if (this.player.isPlaying) {
-            this.player.stop();
-            this.send({ type: "interrupt", turnId: this.audioTurn });
+          // Barge-in only once the caller has kept talking for a moment. Cutting
+          // the agent off on onset alone let any cough, background voice or
+          // echo of its own speech silence the answer mid-sentence.
+          if (this.player.isPlaying && !this.bargeInTimer) {
+            const turn = this.audioTurn;
+            this.bargeInTimer = setTimeout(() => {
+              this.bargeInTimer = undefined;
+              if (this.player.isPlaying && this.audioTurn === turn) {
+                this.player.stop();
+                this.send({ type: "interrupt", turnId: turn });
+              }
+            }, BARGE_IN_CONFIRM_MS);
           }
           this.send({ type: "speech_start" });
         },
-        onSpeechEnd: () => this.send({ type: "utterance_end" }),
+        onSpeechEnd: () => {
+          if (this.bargeInTimer) {
+            clearTimeout(this.bargeInTimer);
+            this.bargeInTimer = undefined;
+          }
+          this.send({ type: "utterance_end" });
+        },
         onLevel: (level) => this.handlers.onMicLevel(level),
       });
     } catch (error) {

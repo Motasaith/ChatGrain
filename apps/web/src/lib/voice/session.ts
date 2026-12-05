@@ -16,7 +16,12 @@ import {
   transcribeUtterance,
   TranscriptionError,
 } from "@/lib/voice/stt";
-import { SpeechChunker, synthesizeSpeech, ttsEnabled } from "@/lib/voice/tts";
+import {
+  readyFiller,
+  SpeechChunker,
+  synthesizeSpeech,
+  ttsEnabled,
+} from "@/lib/voice/tts";
 
 /** Hard cap on one utterance so a stuck client cannot exhaust memory. */
 const MAX_UTTERANCE_BYTES = CAPTURE_SAMPLE_RATE * 2 * 30; // 30 seconds
@@ -101,8 +106,13 @@ export class VoiceSession {
    * whatever was in flight before starting the replacement.
    */
   speechStart() {
+    // Onset alone no longer cancels anything, even while the agent is
+    // speaking. A cough, a television or the agent's own voice leaking from
+    // the speaker all register as onset, and each one used to throw the
+    // answer away. The client sends `interrupt` once the caller has kept
+    // talking long enough to mean it, and `utteranceEnd` replaces the turn
+    // only when the new clip turns out to contain words.
     if (this.closed) return;
-    if (isBargeIn(this.state)) this.cancelActiveTurn();
   }
 
   /** The client's VAD detected end of speech: transcribe and answer. */
@@ -110,6 +120,11 @@ export class VoiceSession {
     if (this.closed) return;
     const pcm = this.drainBuffer();
     if (!pcm || pcm.byteLength < MIN_UTTERANCE_BYTES) return;
+    if (this.active && sttEnabled()) {
+      // An answer is in progress. Keep it unless this clip has real words.
+      void this.replaceIfSpoken(pcm);
+      return;
+    }
     if (!sttEnabled()) {
       this.deps.send({
         type: "error",
@@ -120,6 +135,21 @@ export class VoiceSession {
       return;
     }
     void this.runTurn({ pcm });
+  }
+
+  private async replaceIfSpoken(pcm: Uint8Array) {
+    let text = "";
+    try {
+      text = await transcribeUtterance(pcm, {
+        language: this.deps.locale,
+        prompt: this.deps.agent.name,
+      });
+    } catch {
+      return;
+    }
+    if (this.closed || !text.trim()) return;
+    this.cancelActiveTurn();
+    void this.runTurn({ text });
   }
 
   /** Typed fallback while a call is open. */
@@ -199,6 +229,7 @@ export class VoiceSession {
         question = await transcribeUtterance(input.pcm, {
           language: this.deps.locale,
           signal,
+          prompt: this.deps.agent.name,
         });
       } catch (error) {
         if (signal.aborted) return;
@@ -237,6 +268,7 @@ export class VoiceSession {
     }
 
     this.deps.send({ type: "transcript", turnId, text: question });
+    const filler = input.pcm ? readyFiller() : undefined;
     const history = await this.loadHistory();
     if (signal.aborted) return;
 
@@ -293,6 +325,25 @@ export class VoiceSession {
       const next = previous.then(() => speak(text)).catch(() => undefined);
       synthesisQueue.push(next);
     };
+
+    // Spoken straight away, before search and the model have produced a word,
+    // so the caller hears that the question landed.
+    if (speaking && filler) {
+      synthesisQueue.push(
+        Promise.resolve().then(() => {
+          if (signal.aborted) return;
+          for (const { pcm, sampleRate } of filler) {
+            if (!audioStarted || sampleRate !== audioRate) {
+              audioStarted = true;
+              audioRate = sampleRate;
+              this.setState("speaking");
+              this.deps.send({ type: "audio_start", turnId, sampleRate });
+            }
+            this.deps.sendAudio(turnId, pcm);
+          }
+        }),
+      );
+    }
 
     const persist = async (
       content: string,
