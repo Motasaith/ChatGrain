@@ -7,38 +7,38 @@ import {
   BookOpenCheck,
   Bot,
   Check,
-  Code2,
   Database,
   Globe2,
   Inbox,
   MessageSquareText,
   MousePointerClick,
   RefreshCw,
-  Server,
   ShieldCheck,
   Users,
 } from "lucide-react";
 import {
   BrandPlayground,
   FaqList,
-  HomepageNav,
   WorkflowExplorer,
 } from "@/components/landing/home-interactions";
-import { Logo } from "@/components/logo";
 import { HomepageSupport } from "@/components/landing/homepage-support";
+import { SiteNav } from "@/components/site/site-nav";
+import { SiteFooter } from "@/components/site/site-footer";
+import { formatNumber, plans } from "@/lib/site/pricing";
+import { company } from "@/lib/site/company";
 
 const benchmark = [
   ["92", "sitemap URLs found"],
   ["88", "useful pages retained"],
   ["88k", "characters extracted"],
-  ["58s", "local crawl time"],
+  ["58s", "crawl time"],
 ];
 
 const included = [
   {
     icon: Globe2,
     title: "Website and sitemap training",
-    text: "Static pages and JavaScript-rendered sites, with robots rules, soft-404 detection, deduplication, and bounded crawling.",
+    text: "Sitemaps and same-site links, robots rules, duplicate and soft-404 detection, and product prices read straight from shop pages.",
   },
   {
     icon: BookOpenCheck,
@@ -57,48 +57,50 @@ const included = [
   },
 ];
 
-const selfHostedFeatures = [
-  "Unlimited agents in your own deployment",
-  "Website, text, and file sources",
-  "Embeddable branded widget",
-  "Local embeddings with Ollama Cloud generation",
-  "Conversations, leads, feedback, and analytics",
-  "Image understanding and saved voice messages",
-  "PostgreSQL and pgvector storage",
+const hostedPoints = [
+  { icon: ShieldCheck, text: "Encrypted traffic behind Cloudflare" },
+  { icon: Database, text: "Nightly backups kept off the server" },
+  { icon: Globe2, text: "Widget locked to your own domains" },
+  { icon: Users, text: "Each workspace kept separate" },
 ];
 
 const faqs = [
   {
-    question: "Does ChatGrain really crawl JavaScript websites?",
+    question: "Do I need to install or host anything?",
     answer:
-      "Yes. It uses a fast HTTP path first, then opens a controlled browser only when a page returns an empty JavaScript shell. That keeps ordinary sites fast without losing content from modern React and Next.js websites.",
+      "No. ChatGrain is fully hosted. You train your chatbot from the dashboard and add one line of code to your website; we run the servers, backups and updates.",
+  },
+  {
+    question: "How much does it cost?",
+    answer:
+      "There is a free plan, and paid plans are $15, $39 and $99 a month, with 2 months free on yearly billing. Every new account gets all premium features free for its first 3 months, with no card needed.",
   },
   {
     question: "How does it avoid making up answers?",
     answer:
-      "Every response begins with retrieved passages from your sources. Weak evidence produces a refusal instead of a confident guess, citations show the supporting page, and pinned answers can override retrieval for critical questions.",
+      "Every response begins with passages retrieved from your own content. Weak evidence produces an honest \"I don't know\" and a contact route instead of a guess, citations show the supporting page, and pinned answers override everything for critical questions.",
   },
   {
-    question: "What does self-hosted mean here?",
+    question: "Can visitors talk to it?",
     answer:
-      "The crawler, worker, retrieval pipeline, dashboard, and widget all run on infrastructure you control, and your content never leaves it. You pay for your own hosting or model hardware, and ChatGrain does not require a paid AI API.",
+      "Yes. Voice calls are built into the widget on every plan: visitors speak in English or Urdu and hear the answer, usually within about two seconds.",
   },
   {
     question: "Can the widget match my website?",
     answer:
-      "The crawler detects a site name, icon, logo, and dominant color. You can then adjust the agent name, welcome message, theme color, launcher, and allowed domains before publishing.",
+      "The crawler detects your site name, icon, logo and main color. You can then change the agent name, welcome message, theme color, launcher and allowed domains before publishing.",
   },
   {
-    question: "Is it ready for sensitive production data?",
+    question: "Is my data safe?",
     answer:
-      "The current build includes Clerk authentication, isolated workspaces, administrator controls, audit logs, signed widget tokens, URL safety checks, rate limits, retention, and Sentry instrumentation. A serious deployment still needs encrypted backups, managed secrets, a reviewed privacy policy, and recovery testing.",
+      "Traffic is encrypted, every workspace is kept separate, databases are backed up nightly off the server, and your content is used only to answer your visitors. It is never used to train AI models.",
   },
 ];
 
 export default function Home() {
   return (
     <main className="home-page">
-      <HomepageNav />
+      <SiteNav />
 
       <section className="home-hero" id="top">
         <div className="home-shell home-hero-copy">
@@ -126,8 +128,11 @@ export default function Home() {
             </button>
           </form>
           <div className="home-hero-actions">
-            <Link href="/dashboard" className="home-primary-link">
-              Open the dashboard <ArrowRight size={16} />
+            <Link href="/sign-up" className="home-primary-link">
+              Start free, 3 months of every feature <ArrowRight size={16} />
+            </Link>
+            <Link href="/pricing" className="home-text-link">
+              See pricing
             </Link>
           </div>
         </div>
@@ -329,85 +334,71 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="home-section home-open" id="self-hosted">
+      <section className="home-section home-open" id="hosted">
         <div className="home-shell home-open-grid">
           <div className="home-open-copy">
-            <h2>Keep the support brain on your own infrastructure.</h2>
+            <h2>Nothing to install. We run it for you.</h2>
             <p>
-              Run the crawler, worker, retrieval, dashboard, and widget on
-              infrastructure you control. Choose local models now and add
-              hosted providers later without replacing the product.
+              Train from the dashboard, paste one line into your website, and
+              your support agent is live. Hosting, backups, security and
+              updates are on us.
             </p>
             <div className="home-open-points">
-              <span><Database size={16} /> PostgreSQL + pgvector</span>
-              <span><ShieldCheck size={16} /> Signed public widget access</span>
-              <span><Code2 size={16} /> Provider adapters</span>
-              <span><Server size={16} /> Runs on your own server</span>
+              {hostedPoints.map(({ icon: Icon, text }) => (
+                <span key={text}><Icon size={16} /> {text}</span>
+              ))}
             </div>
-            <Link className="home-light-button" href="/dashboard">
-              Open the dashboard <ArrowRight size={16} />
+            <Link className="home-light-button" href="/security">
+              How we keep it secure <ArrowRight size={16} />
             </Link>
           </div>
-          <div className="home-terminal" aria-label="Local setup commands">
+          <div className="home-terminal" aria-label="Install snippet">
             <div className="home-terminal-bar">
               <span><i /><i /><i /></span>
-              <b>powershell</b>
+              <b>your-website.html</b>
             </div>
             <pre><code>
-              <span>PS</span> npm install{"\n"}
-              <span>PS</span> npm run services:up{"\n"}
-              <span>PS</span> npm run db:migrate{"\n"}
-              <span>PS</span> npm run dev{"\n\n"}
-              <em>ready</em> web and worker running{"\n"}
-              <em>ready</em> PostgreSQL connected{"\n"}
-              <em>ready</em> local embeddings available
+              <span>&lt;!-- paste before &lt;/body&gt; --&gt;</span>{"\n"}
+              &lt;script src=&quot;https://{company.domain}/embed.js&quot;{"\n"}
+              {"  "}data-agent-id=&quot;your-agent-id&quot; async&gt;{"\n"}
+              &lt;/script&gt;{"\n\n"}
+              <em>live</em> chat widget on every page{"\n"}
+              <em>live</em> voice calls ready{"\n"}
+              <em>live</em> answers from your content
             </code></pre>
           </div>
         </div>
       </section>
 
-      <section className="home-section home-deploy" id="deploy">
+      <section className="home-section home-plans" id="pricing">
         <div className="home-shell">
           <div className="home-section-heading home-heading-split">
-            <h2>One licence. Honest infrastructure costs.</h2>
+            <h2>Simple pricing. 3 months free.</h2>
             <p>
-              There is no pretend pricing for a billing system that does not
-              exist yet. Run the complete current product on your own
-              infrastructure now; a managed service can come later.
+              Start on any plan with every premium feature free for your first
+              3 months, no card needed. Then pick a plan or stay on Free.
             </p>
           </div>
-          <div className="home-deploy-grid">
-            <article className="home-deploy-card available">
-              <span className="home-deploy-status">Available now</span>
-              <h3>Self-hosted</h3>
-              <div className="home-price">Your servers <small>your data</small></div>
-              <p>You pay only for the infrastructure and models you choose. Nothing leaves your deployment.</p>
-              <ul>
-                {selfHostedFeatures.map((feature) => (
-                  <li key={feature}><Check size={14} /> {feature}</li>
-                ))}
-              </ul>
-              <Link href="/dashboard">
-                Build an agent <ArrowRight size={15} />
-              </Link>
-            </article>
-            <article className="home-deploy-card planned">
-              <span className="home-deploy-status">Planned, not sold</span>
-              <h3>Managed ChatGrain</h3>
-              <div className="home-price">Later</div>
-              <p>
-                Hosted workers, managed upgrades, backups, team billing, and
-                production support.
-              </p>
-              <div className="home-planned-stack">
-                <span>Managed browser workers</span>
-                <span>Encrypted backups</span>
-                <span>Usage metering and billing</span>
-                <span>Regional deployment options</span>
-              </div>
-              <a href="#roadmap">See what remains</a>
-            </article>
+          <div className="home-plan-grid">
+            {plans.map((plan) => (
+              <article key={plan.id} className={`home-plan${plan.popular ? " is-popular" : ""}`}>
+                {plan.popular ? <span className="pricing-badge">Most popular</span> : null}
+                <h3>{plan.name}</h3>
+                <div className="home-plan-price">
+                  <strong>${plan.monthly}</strong><small>/ month</small>
+                </div>
+                <p>{plan.tagline}</p>
+                <ul>
+                  <li><Check size={14} /> {formatNumber(plan.replies)} AI replies / month</li>
+                  <li><Check size={14} /> {plan.chatbots} chatbot{plan.chatbots > 1 ? "s" : ""}, {plan.members} member{plan.members > 1 ? "s" : ""}</li>
+                  <li><Check size={14} /> Sync: {plan.autoSync.toLowerCase()}</li>
+                </ul>
+              </article>
+            ))}
           </div>
+          <Link href="/pricing" className="home-text-link home-plans-link">
+            Compare plans and add-ons <ArrowRight size={15} />
+          </Link>
         </div>
       </section>
 
@@ -419,8 +410,8 @@ export default function Home() {
               No invented customer counts, fake testimonials, or feature
               badges for work that has not shipped.
             </p>
-            <Link href="/dashboard" className="home-text-link">
-              Test the product yourself <ArrowRight size={15} />
+            <Link href="/docs/faq" className="home-text-link">
+              More answers in the docs <ArrowRight size={15} />
             </Link>
           </div>
           <FaqList items={faqs} />
@@ -435,47 +426,13 @@ export default function Home() {
               Give it a support interface your customers can actually use.
             </p>
           </div>
-          <Link href="/dashboard" className="home-final-button">
-            Create your first agent <ArrowRight size={17} />
+          <Link href="/sign-up" className="home-final-button">
+            Start free <ArrowRight size={17} />
           </Link>
         </div>
       </section>
 
-      <footer className="home-footer">
-        <div className="home-shell home-footer-grid">
-          <div>
-            <Logo inverse />
-            <p>Grounded support agents trained on your knowledge.</p>
-          </div>
-          <div>
-            <b>Product</b>
-            <a href="#workflow">How it works</a>
-            <a href="#platform">Platform</a>
-            <Link href="/dashboard">Dashboard</Link>
-          </div>
-          <div>
-            <b>Platform</b>
-            <a href="#self-hosted">Self-hosted</a>
-            <a href="#deploy">Deployment</a>
-            <a href="#roadmap">Roadmap</a>
-          </div>
-        </div>
-        <div className="home-shell home-footer-base">
-          <small>
-            &copy; {new Date().getFullYear()} ChatGrain. All rights reserved.
-          </small>
-          <small>
-            Built by{" "}
-            <a
-              href="https://github.com/Motasaith"
-              rel="noreferrer noopener"
-              target="_blank"
-            >
-              Abdul Rauf Azhar
-            </a>
-          </small>
-        </div>
-      </footer>
+      <SiteFooter />
       <HomepageSupport agentId={process.env.DOCENT_SITE_AGENT_ID} />
     </main>
   );
