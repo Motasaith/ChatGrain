@@ -1622,7 +1622,13 @@ export async function* answerQuestionStream(
   const nonStreaming = async (): Promise<AnswerResult | null> => {
     const social = smallTalkKind(question);
     if (social) return smallTalkAnswer(agent, social);
-    if (await shouldOfferHumanHandoff(agent, question, history)) {
+    // On a call, the extra model round trip that classifies intent costs about
+    // a second of silence before every answer. An explicit request for a
+    // person is still caught by the phrase check.
+    const wantsHuman = voice
+      ? asksForHumanSupport(question)
+      : await shouldOfferHumanHandoff(agent, question, history);
+    if (wantsHuman) {
       return humanSupportAnswer(agent);
     }
     const pinned = await findPinnedAnswer(agent.id, question);
@@ -1721,7 +1727,12 @@ export async function* answerQuestionStream(
   if (agent.modelProvider === "ollama") {
     try {
       for await (const chunk of streamGroundedAnswer({
-        model: agent.modelName || defaultLlmModel(),
+        // A fast model for calls (VOICE_LLM_MODEL): time to the first word is
+        // what a caller hears, and spoken replies are short.
+        model:
+          (voice && process.env.VOICE_LLM_MODEL?.trim()) ||
+          agent.modelName ||
+          defaultLlmModel(),
         systemPrompt: agent.systemPrompt,
         context,
         question: conversationQuestion(question, history),

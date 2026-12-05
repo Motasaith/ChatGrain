@@ -73,11 +73,106 @@ type SplitterStream = {
  * awaits the same promise, and a failure here is not worth interrupting the
  * call for - the turn will surface it.
  */
+/**
+ * Fair access to the speech model across simultaneous calls.
+ *
+ * Kokoro runs on the server's CPU inside this one process, and every call
+ * shares it. Unlimited, three callers speaking at once each slowed to below
+ * real time and their audio stuttered. Now at most TTS_CONCURRENCY pieces of
+ * speech are made at once (default 2 on a 4-core server), and a caller's first
+ * phrase of a turn always goes ahead of everyone's later sentences, so each
+ * caller starts hearing an answer quickly and no one waits behind another
+ * caller's long reply.
+ */
+type SlotWaiter = { priority: number; order: number; grant: () => void };
+const slotWaiters: SlotWaiter[] = [];
+let slotsInUse = 0;
+let slotOrder = 0;
+
+function synthesisConcurrency() {
+  const configured = Number(process.env.TTS_CONCURRENCY?.trim());
+  return Number.isInteger(configured) && configured > 0 ? configured : 2;
+}
+
+function grantNextSlot() {
+  while (slotsInUse < synthesisConcurrency() && slotWaiters.length) {
+    slotWaiters.sort((a, b) => a.priority - b.priority || a.order - b.order);
+    const next = slotWaiters.shift()!;
+    slotsInUse += 1;
+    next.grant();
+  }
+}
+
+/** Runs `work` once a synthesis slot is free; lower priority goes first. */
+export async function withSynthesisSlot<T>(
+  priority: number,
+  work: () => Promise<T>,
+): Promise<T> {
+  await new Promise<void>((grant) => {
+    slotWaiters.push({ priority, order: slotOrder++, grant });
+    grantNextSlot();
+  });
+  try {
+    return await work();
+  } finally {
+    slotsInUse -= 1;
+    grantNextSlot();
+  }
+}
+
 export function warmSpeech() {
-  if (!ttsLocal() || !ttsEnabled()) return;
-  void loadKokoro().catch((error) =>
-    logger.warn({ error }, "Speech model could not be preloaded"),
-  );
+  if (!ttsEnabled()) return;
+  if (!ttsLocal()) {
+    // A speech server (Piper) needs no model loading here; only the filler
+    // phrase is made once, and retried shortly if the server is still starting.
+    const attempt = (left: number) =>
+      prepareFiller().catch((error) => {
+        if (left > 0) setTimeout(() => attempt(left - 1), 5_000);
+        else logger.warn({ error }, "Filler phrase could not be prepared");
+      });
+    void attempt(6);
+    return;
+  }
+  void loadKokoro()
+    .then(() => prepareFiller())
+    .catch((error) =>
+      logger.warn({ error }, "Speech model could not be preloaded"),
+    );
+}
+
+/**
+ * A short phrase spoken the moment a question is understood, from audio made
+ * once at start-up. Search and the model take one to two seconds, and silence
+ * of that length on a call reads as the line having dropped. Set VOICE_FILLER
+ * to change the words, or to "off".
+ */
+let fillerAudio: SpeechChunk[] | undefined;
+
+/**
+ * Off unless VOICE_FILLER names a phrase. Callers found a spoken "let me
+ * check" before every answer tiresome; the call screen shows a thinking
+ * animation for the wait instead.
+ */
+function fillerText() {
+  const configured = process.env.VOICE_FILLER?.trim();
+  if (!configured || configured.toLowerCase() === "off") return "";
+  return configured;
+}
+
+async function prepareFiller() {
+  const text = fillerText();
+  if (!text || fillerAudio) return;
+  const chunks: SpeechChunk[] = [];
+  for await (const chunk of synthesizeSpeech(text, { noFallback: true })) {
+    chunks.push(chunk);
+  }
+  if (!chunks.length) throw new Error("speech server returned no audio");
+  fillerAudio = chunks;
+}
+
+/** The cached filler phrase, or nothing if it is off or not ready yet. */
+export function readyFiller(): SpeechChunk[] | undefined {
+  return fillerText() ? fillerAudio : undefined;
 }
 
 let kokoroPromise: Promise<KokoroModel> | undefined;
@@ -209,6 +304,20 @@ export class SpeechChunker {
       return trimmed;
     }
 
+    // The first chunk also breaks at a comma. Synthesis runs at about half
+    // real time on this CPU, so "Yes, we have several earbuds under three
+    // thousand rupees." costs two seconds before the caller hears anything,
+    // where "Yes, we have several earbuds," costs one.
+    if (this.released === 0) {
+      const comma = this.buffer.indexOf(", ", 18);
+      if (comma !== -1 && comma < this.maxChunkChars) {
+        const candidate = this.buffer.slice(0, comma + 1).trim();
+        this.buffer = this.buffer.slice(comma + 1);
+        this.released += 1;
+        return candidate;
+      }
+    }
+
     // No usable sentence end, but the buffer has outgrown a comfortable chunk:
     // break at the last comma or space so synthesis can start anyway.
     if (this.buffer.length > maxChars) {
@@ -280,9 +389,18 @@ async function* synthesizeLocally(
   }
 }
 
+/**
+ * When the speech server cannot be reached, speak with the in-process Kokoro
+ * model instead of leaving the caller in silence. Slower, but it answers.
+ * TTS_FALLBACK_LOCAL=off disables it.
+ */
+function fallBackToLocal() {
+  return process.env.TTS_FALLBACK_LOCAL?.trim().toLowerCase() !== "off";
+}
+
 export async function* synthesizeSpeech(
   text: string,
-  { signal }: { signal?: AbortSignal } = {},
+  { signal, noFallback = false }: { signal?: AbortSignal; noFallback?: boolean } = {},
 ): AsyncGenerator<SpeechChunk> {
   const spoken = speakableText(text);
   if (!spoken) return;
@@ -292,6 +410,7 @@ export async function* synthesizeSpeech(
   }
   const baseUrl = ttsBaseUrl();
   if (!baseUrl) return;
+  const fallback = !noFallback && fallBackToLocal();
 
   let response: Response;
   try {
@@ -313,12 +432,15 @@ export async function* synthesizeSpeech(
       signal,
     });
   } catch (error) {
-    if (!signal?.aborted) logger.warn({ error }, "Speech synthesis request failed");
+    if (signal?.aborted) return;
+    logger.warn({ error }, "Speech synthesis request failed");
+    if (fallback) yield* synthesizeLocally(spoken, signal);
     return;
   }
 
   if (!response.ok || !response.body) {
     logger.warn({ status: response.status }, "Speech synthesis request failed");
+    if (fallback) yield* synthesizeLocally(spoken, signal);
     return;
   }
 

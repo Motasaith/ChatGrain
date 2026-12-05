@@ -1,6 +1,10 @@
 import { desc, eq, sql } from "drizzle-orm";
 import type { Agent } from "@/lib/db/schema";
-import { answerQuestionStream, type AnswerHistoryMessage } from "@/lib/chat/answer";
+import {
+  answerQuestionStream,
+  smallTalkKind,
+  type AnswerHistoryMessage,
+} from "@/lib/chat/answer";
 import { db } from "@/lib/db/client";
 import { conversations, messages } from "@/lib/db/schema";
 import { logger } from "@/lib/observability/logger";
@@ -11,8 +15,18 @@ import {
   type ServerMessage,
   type VoiceState,
 } from "@/lib/voice/protocol";
-import { sttEnabled, transcribeUtterance } from "@/lib/voice/stt";
-import { SpeechChunker, synthesizeSpeech, ttsEnabled } from "@/lib/voice/tts";
+import {
+  sttEnabled,
+  transcribeUtterance,
+  TranscriptionError,
+} from "@/lib/voice/stt";
+import {
+  readyFiller,
+  SpeechChunker,
+  synthesizeSpeech,
+  ttsEnabled,
+  withSynthesisSlot,
+} from "@/lib/voice/tts";
 
 /** Hard cap on one utterance so a stuck client cannot exhaust memory. */
 const MAX_UTTERANCE_BYTES = CAPTURE_SAMPLE_RATE * 2 * 30; // 30 seconds
@@ -97,8 +111,13 @@ export class VoiceSession {
    * whatever was in flight before starting the replacement.
    */
   speechStart() {
+    // Onset alone no longer cancels anything, even while the agent is
+    // speaking. A cough, a television or the agent's own voice leaking from
+    // the speaker all register as onset, and each one used to throw the
+    // answer away. The client sends `interrupt` once the caller has kept
+    // talking long enough to mean it, and `utteranceEnd` replaces the turn
+    // only when the new clip turns out to contain words.
     if (this.closed) return;
-    if (isBargeIn(this.state)) this.cancelActiveTurn();
   }
 
   /** The client's VAD detected end of speech: transcribe and answer. */
@@ -106,6 +125,11 @@ export class VoiceSession {
     if (this.closed) return;
     const pcm = this.drainBuffer();
     if (!pcm || pcm.byteLength < MIN_UTTERANCE_BYTES) return;
+    if (this.active && sttEnabled()) {
+      // An answer is in progress. Keep it unless this clip has real words.
+      void this.replaceIfSpoken(pcm);
+      return;
+    }
     if (!sttEnabled()) {
       this.deps.send({
         type: "error",
@@ -116,6 +140,21 @@ export class VoiceSession {
       return;
     }
     void this.runTurn({ pcm });
+  }
+
+  private async replaceIfSpoken(pcm: Uint8Array) {
+    let text = "";
+    try {
+      text = await transcribeUtterance(pcm, {
+        language: this.deps.locale,
+        prompt: this.deps.agent.name,
+      });
+    } catch {
+      return;
+    }
+    if (this.closed || !text.trim()) return;
+    this.cancelActiveTurn();
+    void this.runTurn({ text });
   }
 
   /** Typed fallback while a call is open. */
@@ -191,10 +230,27 @@ export class VoiceSession {
 
     let question = input.text?.trim() ?? "";
     if (!question && input.pcm) {
-      question = await transcribeUtterance(input.pcm, {
-        language: this.deps.locale,
-        signal,
-      });
+      try {
+        question = await transcribeUtterance(input.pcm, {
+          language: this.deps.locale,
+          signal,
+          prompt: this.deps.agent.name,
+        });
+      } catch (error) {
+        if (signal.aborted) return;
+        if (!(error instanceof TranscriptionError)) throw error;
+        // The caller spoke and was not heard. Saying so is the difference
+        // between a call that recovers and one that sits on "listening"
+        // forever while every question disappears.
+        this.deps.send({
+          type: "error",
+          code: "STT_FAILED",
+          message:
+            "Sorry, I couldn't catch that. Please say it again, or type your question.",
+        });
+        this.setState("listening");
+        return;
+      }
       if (signal.aborted) return;
       if (!question) {
         // Silence or noise: quietly return to listening rather than making the
@@ -217,6 +273,7 @@ export class VoiceSession {
     }
 
     this.deps.send({ type: "transcript", turnId, text: question });
+    const filler = input.pcm ? readyFiller() : undefined;
     const history = await this.loadHistory();
     if (signal.aborted) return;
 
@@ -243,8 +300,17 @@ export class VoiceSession {
     }> = [];
 
     let audioRate = 0;
+    let spokenChunks = 0;
     const speak = async (text: string) => {
       if (!speaking || signal.aborted) return;
+      // The first phrase of a turn is what the caller is waiting on, so it is
+      // made ahead of other calls' later sentences.
+      const priority = spokenChunks === 0 ? 0 : 1;
+      spokenChunks += 1;
+      await withSynthesisSlot(priority, () => speakNow(text));
+    };
+    const speakNow = async (text: string) => {
+      if (signal.aborted) return;
       // Counted in characters, because that is what a hosted speech service
       // charges for. Recorded before synthesis rather than after: the cost is
       // incurred by asking, and a caller interrupting halfway through does not
@@ -267,12 +333,47 @@ export class VoiceSession {
       }
     };
 
+    let answerQueued = false;
     /** Serializes synthesis so sentences are spoken in order. */
     const enqueue = (text: string) => {
+      answerQueued = true;
       const previous = synthesisQueue[synthesisQueue.length - 1] ?? Promise.resolve();
       const next = previous.then(() => speak(text)).catch(() => undefined);
       synthesisQueue.push(next);
     };
+
+    // Covers a real wait, and only a real wait. Played on every turn it was
+    // said in reply to "hello" too, and heard over and over it stopped
+    // sounding like someone checking and started sounding like a recording.
+    // So it never plays for small talk, and otherwise only if no answer audio
+    // has started after VOICE_FILLER_DELAY_MS (default one second).
+    let fillerTimer: ReturnType<typeof setTimeout> | undefined;
+    if (speaking && filler && !smallTalkKind(question)) {
+      const delay = Number(process.env.VOICE_FILLER_DELAY_MS?.trim());
+      fillerTimer = setTimeout(
+        () => {
+          fillerTimer = undefined;
+          // Only into an empty queue: once any answer audio is queued or
+          // playing, the caller is no longer waiting.
+          if (signal.aborted || audioStarted || synthesisQueue.length) return;
+          synthesisQueue.push(
+            Promise.resolve().then(() => {
+              if (signal.aborted) return;
+              for (const { pcm, sampleRate } of filler) {
+                if (!audioStarted || sampleRate !== audioRate) {
+                  audioStarted = true;
+                  audioRate = sampleRate;
+                  this.setState("speaking");
+                  this.deps.send({ type: "audio_start", turnId, sampleRate });
+                }
+                this.deps.sendAudio(turnId, pcm);
+              }
+            }),
+          );
+        },
+        Number.isFinite(delay) && delay >= 0 ? delay : 1_000,
+      );
+    }
 
     const persist = async (
       content: string,
@@ -323,7 +424,13 @@ export class VoiceSession {
       // Shortcut branches never emit deltas, so nothing reached the chunker and
       // the whole answer still has to be spoken.
       if (tail) enqueue(tail);
-      else if (!audioStarted && answer) enqueue(answer);
+      // Checked against what was queued, not against audio having started:
+      // a filler phrase counts as audio, and keying on it left declines and
+      // other all-at-once answers unspoken. Only the first paragraph is read
+      // out; links and lists after it are for the screen.
+      else if (!answerQueued && answer) {
+        enqueue(answer.split(/\n\s*\n/)[0] ?? answer);
+      }
 
       this.deps.send({
         type: "answer",
@@ -340,6 +447,7 @@ export class VoiceSession {
       await persist(answer, grounded, citations);
       this.setState("listening");
     } finally {
+      if (fillerTimer) clearTimeout(fillerTimer);
       // A barge-in returns early from the block above. The caller's question is
       // already stored, so without this the conversation history - and the
       // operator's view of it - would show a question with no reply at all.

@@ -92,9 +92,13 @@ These are defects, not style, so they hold even if the instructions above ask ot
 - Never say citation markers, evidence numbers, or bracketed references out loud.
 - Never read a URL aloud. Say "I have put the link on your screen" instead.
 - Expand things people say in words: say "twenty four seven", not "24/7".
+- At most two short sentences, under forty words, however detailed the
+  instructions above ask answers to be. Give the single most useful fact and
+  offer to say more. Every spoken word is generated on a shared server and
+  read out at speaking pace, so a long reply keeps this caller waiting and
+  slows the line for everyone else on a call.
 
 Where the operator's instructions do not say otherwise:
-- Reply in one to three short sentences. Never monologue.
 - If you need something from the caller, ask one short question and stop.
 - Contractions are good. Sound natural, not formal.`;
 
@@ -145,6 +149,18 @@ type IntentHistoryMessage = {
  * correct. `LLM_REASONING_EFFORT=off` sends nothing, for providers that reject
  * the field.
  */
+/**
+ * Reasoning for spoken answers. A caller hears silence for as long as the
+ * model thinks, and a voice reply is one or two sentences from evidence that
+ * is already in front of it, so thinking is off unless VOICE_REASONING_EFFORT
+ * turns it back on.
+ */
+export function voiceReasoningOptions(): { reasoning_effort?: string } {
+  const configured = process.env.VOICE_REASONING_EFFORT?.trim().toLowerCase();
+  if (configured === "off") return {};
+  return { reasoning_effort: configured || "none" };
+}
+
 export function reasoningOptions(): { reasoning_effort?: string } {
   const configured = process.env.LLM_REASONING_EFFORT?.trim().toLowerCase();
   if (configured === "off" || configured === "none") return {};
@@ -721,7 +737,7 @@ Customer question: ${question}`,
           // tighter because a caller cannot skim a long spoken reply.
           max_tokens: voice ? 1000 : 2500,
           stream: true,
-          ...reasoningOptions(),
+          ...(voice ? voiceReasoningOptions() : reasoningOptions()),
         }),
         signal,
       });

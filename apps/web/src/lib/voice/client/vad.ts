@@ -23,10 +23,16 @@ export type VadOptions = {
 };
 
 const DEFAULTS = {
-  onsetFrames: 5, // 100 ms
-  hangoverFrames: 38, // ~760 ms, long enough to survive a thinking pause
-  thresholdRatio: 3.2,
-  floor: 0.004,
+  // 160 ms of sustained level before it counts as speech: a cough, a click or
+  // a door is shorter than that, a word is not.
+  onsetFrames: 8,
+  // ~600 ms of quiet ends the turn. Every millisecond here is added to the
+  // wait before an answer, so it is as short as a mid-sentence pause allows.
+  hangoverFrames: 30,
+  // Speech must stand well clear of the room. Voices across the room or on a
+  // television arrive much quieter than the caller's own and stay under this.
+  thresholdRatio: 4,
+  floor: 0.006,
   // Steady loud noise (a fan, a busy street) reads as speech to any energy
   // detector. Without a ceiling the utterance would never end and the caller
   // could never complete a turn, so cut it off at 30 seconds.
