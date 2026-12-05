@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { domainAllowed, normalizeHost } from "@/lib/security/widget-token";
+import { defaultAllowedDomains, domainAllowed, normalizeHost } from "@/lib/security/widget-token";
 
 /**
  * Mirrors how `publicAgentData` resolves which domain a request came from.
@@ -60,5 +60,21 @@ describe("requesting host resolution", () => {
         host: "internal.local",
       }),
     ).toBe("chatgrain.com");
+  });
+});
+
+describe("wildcard and default domain locks", () => {
+  it("lets a *.domain entry match its subdomains", () => {
+    expect(domainAllowed("www.shop.example", ["*.shop.example"])).toBe(true);
+    expect(domainAllowed("blog.shop.example", ["*.shop.example"])).toBe(true);
+    expect(domainAllowed("shop.example.evil.test", ["*.shop.example"])).toBe(false);
+  });
+
+  it("locks a new chatbot to its own site, with and without www", () => {
+    const allowedDomains = defaultAllowedDomains(new URL("https://www.shop.example/products"));
+    expect(allowedDomains).toEqual(["shop.example", "*.shop.example"]);
+    expect(domainAllowed("shop.example", allowedDomains)).toBe(true);
+    expect(domainAllowed("www.shop.example", allowedDomains)).toBe(true);
+    expect(domainAllowed("copycat.test", allowedDomains)).toBe(false);
   });
 });

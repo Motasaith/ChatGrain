@@ -5,6 +5,7 @@ import {
   extractPage,
   hasVisiblePrice,
   isSoftNotFound,
+  isSoftNotFoundText,
   looksLikeProductPage,
 } from "./extract";
 
@@ -284,5 +285,18 @@ describe("product pages without a price", () => {
     for (const text of ["Free shipping over 3 items", "Model 2024, 12 colours", "Select options"]) {
       expect(hasVisiblePrice(text), text).toBe(false);
     }
+  });
+});
+
+describe("script-drawn not-found pages", () => {
+  it("recognises the error text a single-page app renders", () => {
+    expect(isSoftNotFoundText("404 404 Page not found The page you're looking for doesn't exist or has been moved. Go Home")).toBe(true);
+    expect(isSoftNotFoundText("Oops! The page you are looking for could not be found.")).toBe(true);
+    expect(isSoftNotFoundText("Error 404 - not found")).toBe(true);
+  });
+
+  it("keeps real pages that merely mention a 404", () => {
+    expect(isSoftNotFoundText("How to fix a 404 error on WordPress. " + "Step by step guide for site owners. ".repeat(30))).toBe(false);
+    expect(isSoftNotFoundText("Our store has 404 products in stock and ships worldwide.")).toBe(false);
   });
 });
