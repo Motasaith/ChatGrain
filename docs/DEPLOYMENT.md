@@ -19,8 +19,11 @@ version.
 
 ## What the server does
 
-The deploy job streams the commit to `/home/deploy/bin/chatgrain-deploy.sh`
-(reference copy: `scripts/deploy/chatgrain-deploy.sh`). It:
+The deploy job connects as `deploy`, whose key can only run
+`/usr/local/sbin/chatgrain-deploy-entry`. That hands the commit to
+`/opt/chatgrain-deploy/chatgrain-deploy.sh` (root-owned; reference copy:
+`scripts/deploy/chatgrain-deploy.sh`), running as `app-chatgrain`, the only
+user that owns ChatGrain's files. It:
 
 - saves the running code and build, so it can roll back;
 - copies the new code in, keeping everything that only exists on the server:
@@ -32,7 +35,7 @@ The deploy job streams the commit to `/home/deploy/bin/chatgrain-deploy.sh`
 - on failure, restores the saved version and restarts it.
 
 Logs and the last five rollback archives are kept in
-`/home/deploy/chatgrain-deploys` on the server.
+`/home/app-chatgrain/chatgrain-deploys` on the server.
 
 ## Rules for developers
 
@@ -49,8 +52,9 @@ Logs and the last five rollback archives are kept in
 - Cloudflare to port 5000 (nginx). nginx sends `/voice` to the voice gateway on
   3002 and everything else to Next.js on 5001. Cloudflare also reaches 3002
   directly for `/voice`; the firewall allows only Cloudflare's ranges on both.
-- PM2, as the `deploy` user: `chatgrain` (`next start --port 5001`),
-  `chatgrain-worker`, `chatgrain-voice`.
+- PM2, as the `app-chatgrain` user (its own daemon, boot service
+  `pm2-app-chatgrain`): `chatgrain` (`next start --port 5001`),
+  `chatgrain-worker`, `chatgrain-voice`. Definitions: `/etc/pm2-apps/chatgrain.json`.
 - Postgres is backed up nightly at 02:30 UTC by `/usr/local/sbin/pg-backup.sh`,
   locally and to the R2 bucket.
 
@@ -69,5 +73,6 @@ Optionally create an environment named `production` under **Settings >
 Environments** to require an approval before each deploy.
 
 The matching public key is installed on the server in
-`/home/deploy/.ssh/authorized_keys` as a forced command, so even a leaked copy
-of the private key can only run the deploy script.
+`/home/deploy/.ssh/authorized_keys` as a forced command, and `deploy` may run
+only that one script as `app-chatgrain` (`/etc/sudoers.d/chatgrain-deploy`), so
+even a leaked copy of the private key can only run the deploy.

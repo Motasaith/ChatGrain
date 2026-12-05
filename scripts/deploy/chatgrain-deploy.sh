@@ -1,7 +1,10 @@
+DELETE 2
+DELETE 1
 #!/usr/bin/env bash
 # ChatGrain production deploy.
 #
-# Installed on the VPS as /home/deploy/bin/chatgrain-deploy.sh and run by the
+# Installed on the VPS as /opt/chatgrain-deploy/chatgrain-deploy.sh (root-owned)
+# and run as app-chatgrain via /usr/local/sbin/chatgrain-deploy-entry, by the
 # GitHub Actions deploy job through an SSH key that can run nothing else (a
 # forced command in /home/deploy/.ssh/authorized_keys). The job streams the
 # commit as a tar.gz on stdin and passes the commit SHA as the SSH command.
@@ -29,8 +32,9 @@ export ONNXRUNTIME_NODE_INSTALL_CUDA=skip
 
 APP=/var/www/chatgrain
 WEB="$APP/apps/web"
-STATE=/home/deploy/chatgrain-deploys
-SHA=$(printf '%s' "${SSH_ORIGINAL_COMMAND:-manual}" | tr -cd 'a-f0-9' | cut -c1-12)
+export HOME=/home/app-chatgrain
+STATE=/home/app-chatgrain/chatgrain-deploys
+SHA=$(printf '%s' "${1:-${SSH_ORIGINAL_COMMAND:-manual}}" | tr -cd 'a-f0-9' | cut -c1-12)
 SHA=${SHA:-manual}
 STAMP=$(date -u +%Y%m%d-%H%M%S)
 mkdir -p "$STATE"
