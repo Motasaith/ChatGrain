@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db/client";
 import {
@@ -17,6 +17,7 @@ import {
   domainAllowed,
   verifyWidgetToken,
 } from "@/lib/security/widget-token";
+import { conversationTranscript, emitEvent } from "@/lib/actions/events";
 
 const schema = z.object({
   agentId: z.uuid(),
@@ -165,6 +166,26 @@ export async function POST(request: Request) {
         },
       });
       return { lead: inserted[0], ticket: ticket ?? null };
+    });
+    // After the response, so a slow transcript read never delays the visitor.
+    after(async () => {
+      const transcript = input.conversationId ? await conversationTranscript(input.conversationId) : [];
+      const lead = {
+        id: result.lead.id,
+        name: result.lead.name,
+        email: result.lead.email,
+        phone: result.lead.phone,
+        details: result.lead.data,
+      };
+      await emitEvent(agent.id, "lead.created", { lead, conversationId: input.conversationId ?? null, transcript });
+      if (result.ticket) {
+        await emitEvent(agent.id, "handoff.requested", {
+          ticket: { reference: result.ticket.reference, subject: result.ticket.subject, kind: result.ticket.kind },
+          lead,
+          conversationId: input.conversationId ?? null,
+          transcript,
+        });
+      }
     });
     return NextResponse.json({ data: result, requestId }, { status: 201 });
   } catch (error) {

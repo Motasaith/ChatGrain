@@ -1,10 +1,11 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db/client";
 import { conversations, messages, tickets } from "@/lib/db/schema";
 import { authorizePublicAgent } from "@/lib/chat/public-conversation";
 import { errorResponse, readJson } from "@/lib/http/errors";
+import { emitEvent } from "@/lib/actions/events";
 
 /**
  * Opens a support ticket straight from the help centre.
@@ -107,6 +108,17 @@ export async function POST(request: Request, context: RouteContext) {
         .returning();
       return ticket;
     });
+
+    if (result) {
+      after(() =>
+        emitEvent(agent.id, "handoff.requested", {
+          ticket: { reference: result.reference, subject: result.subject, kind: result.kind, priority: result.priority },
+          requester: { name: input.name || null, email: input.email || null },
+          message: input.body,
+          conversationId: conversation.id,
+        }),
+      );
+    }
 
     return NextResponse.json(
       {

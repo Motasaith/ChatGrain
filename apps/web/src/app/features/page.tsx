@@ -31,7 +31,7 @@ const features = [
   { icon: Mic, title: "Voice calls", text: "Visitors can talk to your chatbot and hear the answer, usually within about two seconds. Understands English and Urdu. Included on every plan.", href: "/docs/voice-calls" },
   { icon: Inbox, title: "Conversation inbox", text: "Read every conversation with its sources, reply as a person in the same chat, and see which questions went unanswered.", href: "/docs/conversations-and-handoff" },
   { icon: Headphones, title: "Leads and human handoff", text: "When a visitor wants a person, or the chatbot cannot help, it collects their details and passes the full transcript to your team.", href: "/docs/conversations-and-handoff" },
-  { icon: Zap, title: "Actions", text: "Lead forms, handoff, buttons that open a page, webhooks to your CRM, and custom API calls such as order lookups.", href: "/docs/actions" },
+  { icon: Zap, title: "Actions", text: "Lead forms, handoff, links to the right page, signed webhooks to your CRM, and custom API calls such as order lookups.", href: "/docs/actions" },
   { icon: Palette, title: "Your brand", text: "Picks up your site's name, logo and color automatically. Change the name, color, launcher, welcome message and suggested questions any time.", href: "/docs/customize-the-widget" },
   { icon: RefreshCw, title: "Stays up to date", text: "Automatic sync checks for new, changed and removed pages on your plan's schedule and re-reads only what changed.", href: "/docs/billing-and-limits" },
   { icon: BarChart3, title: "Analytics", text: "Conversations over time, grounded and declined answers, visitor feedback and the gaps in your content.", href: "/docs/analytics" },
