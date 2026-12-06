@@ -122,7 +122,7 @@ type LookupCallback = (error: NodeJS.ErrnoException | null, address: string | Lo
  * rebinding), so the check passed and the request reached this server. The
  * check now runs on the very addresses the socket connects to.
  */
-function guardedLookup(hostname: string, options: Record<string, unknown> | undefined, callback: LookupCallback) {
+export function guardedLookup(hostname: string, options: Record<string, unknown> | undefined, callback: LookupCallback) {
   dnsLookup(hostname, { ...(options ?? {}), all: true, verbatim: true }, (error, addresses) => {
     if (error) return callback(error, "", 0);
     if (!addresses.length || addresses.some((entry) => isBlockedAddress(entry.address))) {
