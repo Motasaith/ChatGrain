@@ -16,9 +16,13 @@ export function chunkText(
     .trim();
   if (!clean) return [];
 
+  // Sentences end at punctuation followed by whitespace. Splitting on every
+  // "." broke "info@site.com", "site.com/page" and "e.g." in two, and the
+  // pieces were joined back with a space, so stored passages read
+  // "info@site. com" and searches for the address missed.
   const blocks = clean
     .split(/\n\n+/)
-    .flatMap((block) => block.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [block])
+    .flatMap((block) => block.split(/(?<=[.!?])\s+/))
     .map((block) => block.trim())
     .filter(Boolean);
 
@@ -31,7 +35,9 @@ export function chunkText(
         position: output.length,
         tokenCount: Math.ceil(current.length / 4),
       });
-      current = `${current.slice(-overlapCharacters)} ${block}`.trim();
+      // Start the overlap on a word boundary, not halfway through a word.
+      const tail = current.slice(-overlapCharacters).replace(/^\S*\s+/, "");
+      current = `${tail} ${block}`.trim();
     } else {
       current = current ? `${current} ${block}` : block;
     }

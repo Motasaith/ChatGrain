@@ -204,6 +204,13 @@ describe("answer presentation", () => {
     );
   });
 
+  it("removes adjacent markers and markers before Urdu punctuation", () => {
+    expect(cleanGeneratedAnswer("You need Chrome 116 or newer [1][4].")).toBe(
+      "You need Chrome 116 or newer.",
+    );
+    expect(cleanGeneratedAnswer("دفتر رحیم یار خان میں ہے [4]۔")).toBe("دفتر رحیم یار خان میں ہے۔");
+  });
+
   it("removes internal evidence markers including grouped references", () => {
     expect(
       cleanGeneratedAnswer(

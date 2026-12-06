@@ -90,7 +90,7 @@ export default async function AnalyticsPage({
       </div>
       <div className="stats-grid">
         <Metric icon={MessageCircleMore} label="Conversations" value={Number(summary?.conversations || 0).toLocaleString()} detail="All time" />
-        <Metric icon={ShieldCheck} label="Handled by AI" value={`${resolution}%`} detail="No ticket or operator reply" />
+        <Metric icon={ShieldCheck} label="Handled by AI" value={summary?.conversations ? `${resolution}%` : "-"} detail="No ticket or operator reply" />
         <Metric icon={ThumbsUp} label="Helpful answers" value={ratings?.total ? `${csat}%` : "—"} detail={`${Number(ratings?.total || 0)} ratings`} />
         <Metric icon={Timer} label="Average response" value={`${Number(summary?.averageLatency || 0)} ms`} detail="Server latency" />
       </div>

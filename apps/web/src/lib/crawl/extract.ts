@@ -415,6 +415,26 @@ const currencyCodes = "Rs\\.?|PKR|USD|EUR|GBP|INR|AED|SAR|CAD|AUD|NZD|SGD|MYR|BD
 export const PRICE_PATTERN_SOURCE =
   `(?:[$€£₹¥₨]|\\b(?:${currencyCodes}))\\s?\\d|\\d[\\d,.]*\\s?(?:[$€£₹¥₨]|(?:${currencyCodes})\\b)|\\bPrice:\\s*\\S*\\d`;
 
+/**
+ * The page's own heading in front of a title that does not mention it.
+ *
+ * Single-page apps and some themes give every page the same <title>: all 44
+ * Toolhive tools were "Toolhive, 44+ Free Online Creative Tools", so citations,
+ * "here is what we cover" lists and title matching could not tell the image
+ * compressor from the QR generator. The <h1> still names the page.
+ */
+export function withPageHeading(title: string, heading: string | undefined) {
+  const h1 = decodeResidualEntities((heading ?? "").replace(/\s+/g, " ").trim());
+  if (h1.length < 3 || h1.length > 120) return title;
+  const normalise = (value: string) =>
+    value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  if (normalise(title).includes(normalise(h1))) return title;
+  // A heading that is a loading message or a generic greeting says less than
+  // the title it would sit in front of.
+  if (/^(?:loading|welcome|home|menu)\b/i.test(h1)) return title;
+  return `${h1} | ${title}`;
+}
+
 export function extractPage(html: string, pageUrl: URL): ExtractedPage {
   const dom = new JSDOM(html, { url: pageUrl.href });
   const document = dom.window.document;
@@ -527,11 +547,14 @@ export function extractPage(html: string, pageUrl: URL): ExtractedPage {
 
   // Titles are surfaced directly in citations and answers, so they need the
   // same treatment as the body text.
-  const title = decodeResidualEntities(
-    article?.title?.trim() ||
-      $("meta[property='og:title']").attr("content")?.trim() ||
-      $("title").text().trim() ||
-      pageUrl.pathname,
+  const title = withPageHeading(
+    decodeResidualEntities(
+      article?.title?.trim() ||
+        $("meta[property='og:title']").attr("content")?.trim() ||
+        $("title").text().trim() ||
+        pageUrl.pathname,
+    ),
+    $("h1").first().text(),
   );
   const publishedValue =
     $("meta[property='article:published_time']").attr("content") ??

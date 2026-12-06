@@ -160,7 +160,7 @@ export default async function DashboardPage() {
             <span>Handled by AI</span>
             <ShieldCheck size={17} />
           </div>
-          <strong>{data.stats.resolutionRate}%</strong>
+          <strong>{data.stats.conversations ? `${data.stats.resolutionRate}%` : "-"}</strong>
           <small>No ticket or operator reply</small>
         </article>
         <article className="stat-card">

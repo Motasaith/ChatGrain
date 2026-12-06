@@ -1283,12 +1283,26 @@ export function AgentStudio({
             // different things - URLs tried versus distinct pages that
             // resulted - and showing them side by side without saying so is
             // what makes a healthy crawl look like it lost pages.
-            const accounted = Object.values(jobDetail.outcomes).reduce(
-              (total: number, value) => total + (value ?? 0),
+            // "discovered" and "suggested" rows only say a URL exists: the
+            // first are waiting for review, the second were spotted mid-crawl
+            // for next time. Counting them showed "26 found · 35 accounted
+            // for" on a crawl that had read exactly 26 pages.
+            const accounted = Object.entries(jobDetail.outcomes).reduce(
+              (total: number, [outcome, value]) =>
+                outcome === "discovered" || outcome === "suggested"
+                  ? total
+                  : total + (value ?? 0),
               0,
             );
-            const found = job.pagesDiscovered;
-            if (!found) return null;
+            // A re-sync's discovery count includes the links the previous run
+            // suggested, which this run did not read either; left in, they
+            // showed as "9 not reached" on a sync that read every page.
+            const suggested = jobDetail.outcomes.suggested ?? 0;
+            const found =
+              job.pagesDiscovered - suggested >= accounted
+                ? job.pagesDiscovered - suggested
+                : job.pagesDiscovered;
+            if (!found || job.status === "awaiting_review") return null;
             const pending = found - accounted;
             return (
               <p className="crawl-reconcile">
@@ -1463,9 +1477,9 @@ export function AgentStudio({
                   picker's `accept` filter, so anyone who did not open the
                   dialog had no way to know what could be uploaded. */}
               Accepts PDF, Excel, CSV, TXT, Markdown, JSON, and HTML, up to{" "}
-              {fileLimitLabel}. Crawling covers up to{" "}
-              {(isAdmin ? crawlLimit : Math.min(100, crawlLimit)).toLocaleString()}{" "}
-              pages per website.
+              {fileLimitLabel}. Your plan crawls up to{" "}
+              {crawlLimit.toLocaleString()} pages per website; pick the limit
+              next to the URL.
             </small>
             {textOpen && (
               <form className="knowledge-inline-editor" onSubmit={addText}>

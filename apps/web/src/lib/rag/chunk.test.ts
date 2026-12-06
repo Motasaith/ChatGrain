@@ -19,6 +19,27 @@ describe("chunkText", () => {
     );
   });
 
+  it("keeps emails, links and abbreviations whole", () => {
+    const input =
+      "Email info@wisetechnologiesryk.com or call +92 300 6705727. See https://example.co.uk/privacy/ for details. We support CMSs (e.g., WordPress, Joomla, etc.) too.";
+    const [chunk] = chunkText(input);
+    expect(chunk.content).toContain("info@wisetechnologiesryk.com");
+    expect(chunk.content).toContain("https://example.co.uk/privacy/");
+    expect(chunk.content).toContain("(e.g., WordPress, Joomla, etc.)");
+    expect(chunk.content).not.toMatch(/\. com|\. co\b|\. uk/);
+  });
+
+  it("starts the overlap on a whole word", () => {
+    const input = Array.from(
+      { length: 20 },
+      (_, index) => `Paragraph ${index} describes responsive design and organic traffic.`,
+    ).join(" ");
+    const chunks = chunkText(input, 200, 45);
+    for (const chunk of chunks.slice(1)) {
+      expect(chunk.content).toMatch(/^(Paragraph|describes|responsive|design|and|organic|traffic\.|\d+)/);
+    }
+  });
+
   it("returns no empty chunks", () => {
     expect(chunkText(" \n\n ")).toEqual([]);
   });
