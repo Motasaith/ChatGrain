@@ -1,16 +1,25 @@
-import { BarChart3, Bot, CircleHelp, MessageCircleMore, ShieldCheck, ThumbsUp, Timer, UsersRound } from "lucide-react";
+import { BarChart3, Bot, CircleHelp, MessageCircleMore, MessageSquareQuote, ShieldCheck, ThumbsDown, ThumbsUp, Timer, UsersRound } from "lucide-react";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import Link from "next/link";
 import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { unansweredQuestions } from "@/lib/analytics/unanswered";
+import { excerpt, feedbackFilter, recentFeedback, type FeedbackFilter } from "@/lib/analytics/feedback";
 import { PinGapButton } from "@/components/app/pin-gap-button";
 import { db } from "@/lib/db/client";
 import { agents, conversations, feedback, messages } from "@/lib/db/schema";
 import { NON_VISITOR_CHANNELS } from "@/lib/chat/sandbox";
 
-export default async function AnalyticsPage() {
-  const workspace = await getWorkspaceContext();
-  const gaps = await unansweredQuestions(workspace.workspaceId);
+export default async function AnalyticsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ feedback?: string | string[] }>;
+}) {
+  const [workspace, params] = await Promise.all([getWorkspaceContext(), searchParams]);
+  const filter = feedbackFilter(params.feedback);
+  const [gaps, votes] = await Promise.all([
+    unansweredQuestions(workspace.workspaceId),
+    recentFeedback(workspace.workspaceId, { filter }),
+  ]);
   const [summary] = await db
     .select({
       conversations: sql<number>`count(distinct ${conversations.id})::int`,
@@ -149,6 +158,60 @@ export default async function AnalyticsPage() {
           <p className="gaps-empty">
             Nothing unanswered in the last 30 days. This fills up as visitors
             ask things your sources do not cover.
+          </p>
+        )}
+      </section>
+      <section className="data-card feedback-card" id="feedback">
+        <div className="data-toolbar">
+          <span><MessageSquareQuote size={15} /> Visitor feedback</span>
+          <nav className="feedback-filter" aria-label="Filter feedback">
+            {(
+              [
+                ["all", "All"],
+                ["not_helpful", "Not helpful"],
+                ["helpful", "Helpful"],
+              ] as Array<[FeedbackFilter, string]>
+            ).map(([value, label]) => (
+              <Link
+                key={value}
+                href={value === "all" ? "/dashboard/analytics#feedback" : `/dashboard/analytics?feedback=${value}#feedback`}
+                aria-current={filter === value ? "page" : undefined}
+                scroll={false}
+              >
+                {label}
+              </Link>
+            ))}
+          </nav>
+        </div>
+        {votes.length ? (
+          <ol className="feedback-list">
+            {votes.map((vote) => (
+              <li key={`${vote.conversationId}-${vote.ratedAt.toISOString()}`}>
+                <span
+                  className={`feedback-vote ${vote.rating > 0 ? "is-up" : "is-down"}`}
+                  title={vote.rating > 0 ? "Helpful" : "Not helpful"}
+                >
+                  {vote.rating > 0 ? <ThumbsUp size={14} /> : <ThumbsDown size={14} />}
+                </span>
+                <span className="feedback-body">
+                  {vote.question ? <b>{vote.question}</b> : null}
+                  <small>Answer: {excerpt(vote.answer)}</small>
+                  {vote.comment ? <q>{vote.comment}</q> : null}
+                  <em>
+                    {vote.agentName} · {vote.ratedAt.toLocaleDateString()}
+                  </em>
+                </span>
+                <Link href={`/dashboard/activity/${vote.conversationId}`} title="Open the conversation">
+                  Open
+                </Link>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="gaps-empty">
+            {filter === "all"
+              ? "No ratings yet. Visitors can mark each answer Helpful or Not helpful in the chat, and leave a note when it missed."
+              : "No ratings of this kind yet."}
           </p>
         )}
       </section>

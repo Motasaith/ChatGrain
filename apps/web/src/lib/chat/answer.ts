@@ -257,7 +257,7 @@ const GREETING_WORDS = new Set([
   // letters and "gud" is two edits from "good", not one.
   "gm", "gn", "gud",
   // In Urdu script, as a call transcribes them and as people type them.
-  "ہیلو", "ہیللو", "ہائے", "ہائی", "سلام", "السلام", "اسلام",
+  "ہیلو", "ہلو", "ہیللو", "ہالو", "ہائے", "ہائی", "سلام", "السلام", "اسلام",
   "علیکم", "وعلیکم", "آداب", "صبح", "شام", "بخیر",
 ]);
 const THANKS_WORDS = new Set([
