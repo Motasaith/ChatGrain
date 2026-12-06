@@ -7,6 +7,7 @@ import {
   BookOpen,
   ChevronUp,
   CreditCard,
+  LayoutDashboard,
   LogOut,
   MoreHorizontal,
   Settings,
@@ -146,6 +147,98 @@ function ProfileMenuView({
         </span>
         <ChevronUp size={14} className={open ? "" : "profile-chevron-closed"} />
       </button>
+    </div>
+  );
+}
+
+/**
+ * The avatar menu in the public site's navbar, for a signed-in visitor.
+ *
+ * This was Clerk's <UserButton />, so the marketing pages opened Clerk's own
+ * hosted account panel ("Secured by Clerk", "Development mode") while the
+ * dashboard used ours. Same items as the dashboard menu, opening downward.
+ * Rendered only inside <Show when="signed-in">, so Clerk is always present.
+ */
+export function SiteProfileMenu() {
+  const { user } = useUser();
+  const { signOut } = useClerk();
+  const [open, setOpen] = useState(false);
+  const wrapper = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (!wrapper.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  if (!user) return null;
+  const name = user.fullName || user.username || "Your account";
+  const email = user.primaryEmailAddress?.emailAddress || "";
+  const initials =
+    name
+      .split(/\s+/)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "?";
+  const close = () => setOpen(false);
+
+  return (
+    <div className="profile-menu site-profile-menu" ref={wrapper}>
+      <button
+        type="button"
+        className="site-profile-button"
+        aria-label="Account menu"
+        title={name}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {user.hasImage ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="profile-avatar profile-avatar-image" src={user.imageUrl} alt="" />
+        ) : (
+          <span className="profile-avatar">{initials}</span>
+        )}
+      </button>
+      {open ? (
+        <div className="profile-menu-panel" role="menu">
+          <div className="profile-menu-head">
+            <b>{name}</b>
+            {email ? <small>{email}</small> : null}
+          </div>
+          <Link href="/dashboard" role="menuitem" onClick={close}>
+            <LayoutDashboard size={15} /> Dashboard
+          </Link>
+          <Link href="/dashboard/account" role="menuitem" onClick={close}>
+            <UserRound size={15} /> Account
+          </Link>
+          <Link href="/dashboard/billing" role="menuitem" onClick={close}>
+            <CreditCard size={15} /> Plan and usage
+          </Link>
+          <button
+            type="button"
+            role="menuitem"
+            className="profile-menu-signout"
+            onClick={() => {
+              close();
+              void signOut({ redirectUrl: "/" });
+            }}
+          >
+            <LogOut size={15} /> Sign out
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

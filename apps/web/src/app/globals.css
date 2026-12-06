@@ -5161,6 +5161,39 @@ button {
   background: var(--paper-2);
 }
 
+/* The public navbar's avatar menu: a round avatar, panel opening downward. */
+.site-profile-menu {
+  margin-top: 0;
+}
+
+.site-profile-button {
+  display: grid;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  cursor: pointer;
+  background: transparent;
+}
+
+.site-profile-button .profile-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  font-size: 13px;
+}
+
+.site-profile-button:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+.site-profile-menu .profile-menu-panel {
+  top: calc(100% + 10px);
+  bottom: auto;
+  left: auto;
+  width: 250px;
+}
+
 .profile-menu-signout {
   border-top: 1px solid var(--line) !important;
   border-radius: 0 0 8px 8px !important;
