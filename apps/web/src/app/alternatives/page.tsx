@@ -8,7 +8,7 @@ import { plans } from "@/lib/site/pricing";
 export const metadata: Metadata = {
   title: "ChatGrain vs Chatbase, SiteGPT, DocsBot and more",
   description:
-    "An honest comparison of ChatGrain with Chatbase, SiteGPT, DocsBot AI, Chatling, CustomGPT.ai and Wonderchat: prices, free plans, allowances, branding and sync.",
+    "An honest comparison of ChatGrain with its competitors Chatbase, SiteGPT, DocsBot AI, Chatling, CustomGPT.ai and Wonderchat: prices, free plans, allowances, branding and sync.",
   alternates: { canonical: "/alternatives" },
 };
 
@@ -19,7 +19,7 @@ export default function ComparePage() {
     <SitePage
       eyebrow="Compare"
       title="How ChatGrain compares."
-      intro={`Prices and allowances from each product's own pricing page, checked on ${checkedOn}. We show where others do more, too.`}
+      intro={`ChatGrain's main competitors and alternatives: ${competitors.map((competitor) => competitor.name).join(", ")}. Prices and allowances come from each product's own pricing page, checked on ${checkedOn}. We show where others do more, too.`}
       wide
     >
       <section className="home-shell site-section">

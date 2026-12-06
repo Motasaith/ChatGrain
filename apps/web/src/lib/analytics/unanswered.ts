@@ -1,6 +1,8 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
+import { smallTalkKind } from "@/lib/chat/answer";
+import { SANDBOX_CHANNEL } from "@/lib/chat/sandbox";
 import {
   groupContentGaps,
   type ContentGap,
@@ -47,6 +49,7 @@ export async function unansweredQuestions(
       limit 1
     ) q on true
     where a.workspace_id = ${workspaceId}::uuid
+      and c.channel <> ${SANDBOX_CHANNEL}
       and m.role = 'assistant'
       and m.grounded = false
       and m.created_at > now() - make_interval(days => ${days})
@@ -60,7 +63,12 @@ export async function unansweredQuestions(
     ? result
     : ((result as { rows?: Row[] })?.rows ?? []);
 
-  const questions: UnansweredQuestion[] = rows.map((row) => ({
+  // "hi", "cool" and "yes" are not missing content: there is nothing to add
+  // to a source for them, and listing them buries the questions that are.
+  // Most of them predate the small-talk replies; this keeps the list clean.
+  const questions: UnansweredQuestion[] = rows
+    .filter((row) => row.question && !smallTalkKind(row.question))
+    .map((row) => ({
     question: row.question ?? "",
     askedAt: new Date(row.asked_at),
     conversationId: row.conversation_id,

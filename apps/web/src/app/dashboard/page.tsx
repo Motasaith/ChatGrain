@@ -36,8 +36,10 @@ async function loadDashboard() {
   const [stats] = await db
     .select({
       conversations: count(conversations.id),
-      resolved: sql<number>`count(*) filter (where ${conversations.status} = 'resolved')::int`,
-      users: sql<number>`count(distinct ${conversations.sessionId})::int`,
+      // Same definitions as the Analytics page: answered without a person,
+      // and visitors by the widget's per-browser id.
+      resolved: sql<number>`count(distinct ${conversations.id}) filter (where not exists (select 1 from tickets ht where ht.conversation_id = ${conversations.id}) and not exists (select 1 from messages hm where hm.conversation_id = ${conversations.id} and hm.role = 'operator'))::int`,
+      users: sql<number>`count(distinct coalesce(${conversations.externalUserId}, ${conversations.sessionId}))::int`,
     })
     .from(conversations)
     .innerJoin(agents, eq(agents.id, conversations.agentId))
@@ -139,7 +141,7 @@ export default async function DashboardPage() {
           <h1>Good to see you, {firstName}.</h1>
           <p>Here is what your agents have handled in the last seven days.</p>
         </div>
-        <Link className="app-primary-button" href="/dashboard/agents/new">
+        <Link aria-label="New agent" className="app-primary-button" href="/dashboard/agents/new">
           <Plus size={16} /> <span className="button-label">New agent</span>
         </Link>
       </div>
@@ -155,11 +157,11 @@ export default async function DashboardPage() {
         </article>
         <article className="stat-card">
           <div>
-            <span>Resolution rate</span>
+            <span>Handled by AI</span>
             <ShieldCheck size={17} />
           </div>
           <strong>{data.stats.resolutionRate}%</strong>
-          <small>Without an operator</small>
+          <small>No ticket or operator reply</small>
         </article>
         <article className="stat-card">
           <div>

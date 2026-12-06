@@ -83,7 +83,7 @@ describe("writeDecline", () => {
       topics: ["CasaOS guide", "Penpot guide"],
     });
     expect(sentBody).toContain("CasaOS guide");
-    expect(sentBody).toContain("Never invent a topic");
-    expect(sentBody).toContain("Never answer the question");
+    expect(sentBody).toContain("invent a topic");
+    expect(sentBody).toContain("answer the question, even partly");
   });
 });
