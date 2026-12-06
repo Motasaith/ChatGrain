@@ -8637,7 +8637,7 @@ button {
 
 .docent-auth-visual > img {
   object-fit: cover;
-  object-position: center;
+  object-position: 80% center;
   transform: scale(1.015);
 }
 

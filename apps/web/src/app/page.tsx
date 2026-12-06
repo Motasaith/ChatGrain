@@ -274,11 +274,11 @@ export default function Home() {
         <div className="home-shell home-human-grid">
           <div className="home-human-image">
             <Image
-              src="/marketing/support-workflow.png"
-              width={1536}
-              height={1024}
+              src="/marketing/support-workspace.png"
+              width={1236}
+              height={941}
               sizes="(max-width: 900px) 100vw, 56vw"
-              alt="A support operator reviewing customer conversations connected to product documentation"
+              alt="Product documents on a wall connected to a customer conversation on a desk monitor"
               priority={false}
             />
             <div className="home-image-caption">

@@ -40,8 +40,8 @@ export function AuthShell({
 
       <aside className="docent-auth-visual">
         <Image
-          src="/marketing/support-workflow.png"
-          alt="A support team turning company knowledge into clear customer answers"
+          src="/marketing/support-workspace.png"
+          alt="Company documents connected to clear customer answers on a desk monitor"
           fill
           priority
           sizes="(max-width: 900px) 0px, 50vw"
