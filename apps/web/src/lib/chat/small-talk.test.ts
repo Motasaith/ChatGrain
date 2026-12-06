@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { asksToBreakCharacter, smallTalkKind } from "./answer";
+import { asksToBreakCharacter, fallbackReply, smallTalkKind } from "./answer";
+import type { Agent } from "@/lib/db/schema";
 
 describe("smallTalkKind - misspelled greetings", () => {
   // The report this fixes: "hi" was greeted, "hlo" was met with "I couldn't
@@ -125,5 +126,44 @@ describe("smallTalkKind - reactions and questions about the assistant", () => {
     ]) {
       expect(smallTalkKind(text), text).toBeNull();
     }
+  });
+});
+
+describe("smallTalkKind - Urdu script", () => {
+  // A call transcribes Urdu in Urdu script. "ہیلو" went to retrieval and got
+  // "I couldn't find that in the current website content" in English.
+  it("recognises greetings, thanks and goodbyes", () => {
+    expect(smallTalkKind("ہیلو")).toBe("greeting");
+    expect(smallTalkKind("السلام علیکم")).toBe("greeting");
+    expect(smallTalkKind("ہیلو، آپ کیسے ہیں؟")).toBe("greeting");
+    expect(smallTalkKind("بہت شکریہ")).toBe("thanks");
+    expect(smallTalkKind("اللہ حافظ")).toBe("farewell");
+  });
+
+  it("recognises reactions and questions about the assistant", () => {
+    expect(smallTalkKind("اچھا ٹھیک ہے")).toBe("acknowledgement");
+    expect(smallTalkKind("آپ کون ہیں؟")).toBe("about_assistant");
+  });
+
+  it("leaves real questions alone, including near misses of social words", () => {
+    expect(smallTalkKind("کیا شامل ہے")).toBeNull();
+    expect(smallTalkKind("قیمت کیا ہے؟")).toBeNull();
+    expect(smallTalkKind("ٹول ہائیو کے بارے میں بتاؤ")).toBeNull();
+  });
+});
+
+describe("fallbackReply", () => {
+  const agent = {
+    fallbackMessage: "I couldn’t find that in the current website content.",
+  } as Agent;
+
+  it("answers an Urdu question in Urdu", () => {
+    expect(fallbackReply(agent, "قیمت کیا ہے؟")).toMatch(/^معذرت/);
+    expect(fallbackReply(agent, "قیمت کیا ہے؟", true)).toContain("رابطہ");
+  });
+
+  it("keeps the operator's message otherwise", () => {
+    expect(fallbackReply(agent, "what is the price?")).toBe(agent.fallbackMessage);
+    expect(fallbackReply(agent, "what is the price?", true)).toContain("contact details");
   });
 });

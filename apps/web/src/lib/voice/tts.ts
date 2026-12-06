@@ -3,6 +3,9 @@
 // `react-server` export condition is absent.
 import { logger } from "@/lib/observability/logger";
 import { float32ToPcm16 } from "@/lib/voice/audio";
+import { isUrduScript } from "@/lib/voice/urdu-script";
+
+export { isUrduScript };
 
 /**
  * Fallback sample rate, used only when the speech server does not declare one.
@@ -252,15 +255,6 @@ export function speakableText(value: string) {
 /** Sentence terminator followed by whitespace, or a hard line break. */
 const SENTENCE_BOUNDARY = /([.!?…۔؟])(\s+)|(\n+)/;
 
-/** Mostly Arabic-script letters: Urdu (or Arabic/Persian) text. */
-export function isUrduScript(value: string) {
-  const arabic =
-    value.match(/[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]/g)
-      ?.length ?? 0;
-  if (!arabic) return false;
-  const latin = value.match(/[A-Za-z]/g)?.length ?? 0;
-  return arabic >= latin;
-}
 
 /**
  * The voice to speak a chunk with.
