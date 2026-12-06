@@ -1,6 +1,7 @@
 "use client";
 
-import { Show, UserButton } from "@clerk/nextjs";
+import { Show } from "@clerk/nextjs";
+import { SiteProfileMenu } from "@/components/app/profile-menu";
 import { useState } from "react";
 import Link from "next/link";
 import { useLinkStatus } from "next/link";
@@ -62,7 +63,7 @@ export function HomepageNav() {
             <Link href="/dashboard" className="home-nav-primary">
               Open dashboard <NavLinkIcon />
             </Link>
-            <UserButton />
+            <SiteProfileMenu />
           </Show>
           <button
             type="button"
