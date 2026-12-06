@@ -2,6 +2,7 @@ import { CRAWLER_USER_AGENT } from "@/lib/crawl/user-agent";
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type BrowserContext } from "playwright-core";
 import { AppError } from "@/lib/http/errors";
+import { startGuardedProxy, type GuardedProxy } from "@/lib/security/guarded-proxy";
 import { validatePublicUrl } from "@/lib/security/public-url";
 import { PRICE_PATTERN_SOURCE } from "./extract";
 
@@ -146,6 +147,7 @@ export function createBrowserRenderer({
     6,
   );
   let browserPromise: Promise<Browser> | undefined;
+  let proxyPromise: Promise<GuardedProxy> | undefined;
   let contextPromise: Promise<BrowserContext> | undefined;
   let active = 0;
   const waiters: Array<() => void> = [];
@@ -174,12 +176,24 @@ export function createBrowserRenderer({
             503,
           );
         }
+        // Every connection the browser makes goes through a local proxy
+        // that checks the address as it connects (see guarded-proxy.ts).
+        // The route filter below cannot: it misses redirects, WebSockets,
+        // and names that resolve differently by the time Chromium connects.
+        // Playwright also sends loopback through the proxy (<-loopback>).
+        if (!allowPrivate) proxyPromise = startGuardedProxy();
+        const proxy = await proxyPromise;
         browserPromise = chromium.launch({
           executablePath,
           headless: true,
           chromiumSandbox:
             process.env.BROWSER_DISABLE_SANDBOX !== "true",
-          args: ["--disable-dev-shm-usage"],
+          args: [
+            "--disable-dev-shm-usage",
+            // No direct UDP from page scripts either.
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+          ],
+          ...(proxy ? { proxy: { server: proxy.url } } : {}),
         });
         const browser = await browserPromise;
         const context = await browser.newContext({
@@ -314,6 +328,8 @@ export function createBrowserRenderer({
       await context?.close();
       const browser = await browserPromise?.catch(() => undefined);
       await browser?.close();
+      const proxy = await proxyPromise?.catch(() => undefined);
+      await proxy?.close();
     },
   };
 }
