@@ -5,6 +5,9 @@ loadEnvConfig(process.cwd());
 import("./lib/observability/worker-sentry")
   .then(({ initializeWorkerSentry }) => {
     initializeWorkerSentry();
+    void import("./lib/llm/platform-settings").then(({ startLlmSettingsSync }) =>
+      startLlmSettingsSync(),
+    );
     return import("./worker");
   })
   .catch((error) => {

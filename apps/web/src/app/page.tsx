@@ -119,9 +119,12 @@ export default function Home() {
             <Globe2 size={19} aria-hidden="true" />
             <input
               name="url"
-              type="url"
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              spellCheck={false}
               aria-label="Website URL"
-              placeholder="https://yourwebsite.com"
+              placeholder="yourwebsite.com"
             />
             <button type="submit">
               Train my site <ArrowRight size={16} />

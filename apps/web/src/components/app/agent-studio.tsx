@@ -38,6 +38,7 @@ import { ChatPanel } from "@/components/chat/chat-panel";
 import { BusinessHoursEditor } from "@/components/app/business-hours-editor";
 import { deleteConfirmationMatches } from "@/lib/agents/confirm-delete";
 import { normaliseBusinessHours, type BusinessHours } from "@/lib/support/business-hours";
+import { normalizeUrlInput } from "@/lib/security/normalize-url";
 
 type Agent = {
   id: string;
@@ -277,6 +278,29 @@ export function AgentStudio({
     initialAgent.status === "ready" ? "playground" : "knowledge",
   );
   const [sourceUrl, setSourceUrl] = useState("");
+  // For the admin-only model picker: the provider's model list and the
+  // platform's main model, which an empty field means.
+  const [platformModels, setPlatformModels] = useState<{ models: string[]; main: string }>({
+    models: [],
+    main: "",
+  });
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+    fetch("/api/admin/llm-settings")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => {
+        if (cancelled || !payload?.data) return;
+        setPlatformModels({
+          models: payload.data.models ?? [],
+          main: payload.data.settings?.primary?.model ?? "",
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
   const [sourcePageLimit, setSourcePageLimit] = useState(
     isAdmin ? crawlLimit : Math.min(100, crawlLimit),
   );
@@ -1383,9 +1407,12 @@ export function AgentStudio({
               <Globe2 size={17} />
               <input
                 onChange={(event) => setSourceUrl(event.target.value)}
-                placeholder="https://docs.example.com"
+                placeholder="docs.example.com"
                 required
-                type="url"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={sourceUrl}
               />
               <select
@@ -1644,6 +1671,7 @@ export function AgentStudio({
             />
             {isAdmin ? (
             <>
+            <h3 className="settings-subhead">AI model <small>(administrators only)</small></h3>
             <label className="field">
               <span>Answer engine</span>
               <select value={agent.modelProvider} onChange={(event) => patch("modelProvider", event.target.value)}>
@@ -1653,7 +1681,27 @@ export function AgentStudio({
             </label>
             {agent.modelProvider === "ollama" && (
               <>
-                <label className="field"><span>Model</span><input placeholder="llama-3.3-70b-versatile" value={agent.modelName || ""} onChange={(event) => patch("modelName", event.target.value || null)} /></label>
+                <label className="field">
+                  <span>Model</span>
+                  <datalist id="agent-model-list">
+                    {platformModels.models.map((model) => (
+                      <option key={model} value={model} />
+                    ))}
+                  </datalist>
+                  <input
+                    autoCapitalize="none"
+                    list="agent-model-list"
+                    onChange={(event) => patch("modelName", event.target.value.trim() || null)}
+                    placeholder={`Platform default${platformModels.main ? ` (${platformModels.main})` : ""}`}
+                    spellCheck={false}
+                    value={agent.modelName || ""}
+                  />
+                  <small>
+                    Leave empty to follow the main model set in Admin, AI models.
+                    Pick one to give this chatbot its own model; the platform
+                    models stay behind it as backup.
+                  </small>
+                </label>
                 <label className="field">
                   <span>Your own endpoint (optional)</span>
                   <input
@@ -1747,8 +1795,10 @@ export function AgentStudio({
                 <span>Logo URL</span>
                 <input
                   onChange={(event) => patch("logoUrl", event.target.value || null)}
-                  placeholder={agent.logoUrl?.startsWith("data:") ? "Inline SVG detected from the website" : "https://example.com/logo.svg"}
-                  type="url"
+                  onBlur={(event) => patch("logoUrl", event.target.value.trim() ? normalizeUrlInput(event.target.value) : null)}
+                  placeholder={agent.logoUrl?.startsWith("data:") ? "Inline SVG detected from the website" : "example.com/logo.svg"}
+                  type="text"
+                  inputMode="url"
                   value={agent.logoUrl?.startsWith("data:") ? "" : agent.logoUrl || ""}
                 />
                 <small>Detected automatically. Override it with a public image URL.</small>
@@ -1757,8 +1807,10 @@ export function AgentStudio({
                 <span>Bubble icon URL</span>
                 <input
                   onChange={(event) => patch("iconUrl", event.target.value || null)}
-                  placeholder="https://example.com/icon.png"
-                  type="url"
+                  onBlur={(event) => patch("iconUrl", event.target.value.trim() ? normalizeUrlInput(event.target.value) : null)}
+                  placeholder="example.com/icon.png"
+                  type="text"
+                  inputMode="url"
                   value={agent.iconUrl || ""}
                 />
                 <small>The closed bubble, shown under the preview. Falls back to the logo.</small>

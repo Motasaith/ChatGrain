@@ -33,12 +33,18 @@ export function ChatGrainMark({ size = 18 }: { size?: number }) {
   );
 }
 
+/** One line under the name in the public navbar: what the product does. */
+export const BRAND_TAGLINE = "AI support from your website";
+
 export function Logo({
   inverse = false,
   compact = false,
+  tagline = false,
 }: {
   inverse?: boolean;
   compact?: boolean;
+  /** Show BRAND_TAGLINE under the name (wide screens only). */
+  tagline?: boolean;
 }) {
   return (
     <Link
@@ -49,11 +55,19 @@ export function Logo({
       <span className="brand-mark">
         <ChatGrainMark />
       </span>
-      {!compact && (
-        <span className="brand-word">
-          Chat<b>Grain</b>
-        </span>
-      )}
+      {!compact &&
+        (tagline ? (
+          <span className="brand-text">
+            <span className="brand-word">
+              Chat<b>Grain</b>
+            </span>
+            <small className="brand-tagline">{BRAND_TAGLINE}</small>
+          </span>
+        ) : (
+          <span className="brand-word">
+            Chat<b>Grain</b>
+          </span>
+        ))}
     </Link>
   );
 }

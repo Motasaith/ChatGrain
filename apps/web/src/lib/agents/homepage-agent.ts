@@ -8,7 +8,6 @@ import {
   systemState,
   workspaces,
 } from "@/lib/db/schema";
-import { defaultLlmModel } from "@/lib/llm/client";
 
 const homepageAgentStateKey = "homepage_agent";
 const homepageWorkspaceSlug = "docent-system";
@@ -186,7 +185,7 @@ export async function ensureHomepageAgent() {
         strictMode: true,
         allowedDomains: domainAllowlist,
         modelProvider: "ollama",
-        modelName: defaultLlmModel(),
+        modelName: null,
         temperature: 0.1,
       })
       .returning();
@@ -211,7 +210,7 @@ export async function ensureHomepageAgent() {
         showCitations: true,
         strictMode: true,
         modelProvider: "ollama",
-        modelName: defaultLlmModel(),
+        modelName: null,
         temperature: 0.1,
         updatedAt: new Date(),
       })

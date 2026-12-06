@@ -13,6 +13,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import Link from "next/link";
+import { normalizeUrlInput } from "@/lib/security/normalize-url";
 
 type CreateResponse = {
   data?: {
@@ -49,7 +50,7 @@ export function NewAgentForm({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           name,
-          websiteUrl: url || undefined,
+          websiteUrl: url.trim() ? normalizeUrlInput(url) : undefined,
           pageLimit,
         }),
       });
@@ -105,8 +106,11 @@ export function NewAgentForm({
               <input
                 inputMode="url"
                 onChange={(event) => setUrl(event.target.value)}
-                placeholder="https://docs.example.com"
-                type="url"
+                placeholder="docs.example.com"
+                type="text"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={url}
               />
             </div>

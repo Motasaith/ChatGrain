@@ -131,7 +131,65 @@ function readSlot(
   };
 }
 
-export function llmProviders(
+/**
+ * The main and backup model, and their keys, as set on the admin "AI models"
+ * page. Stored in the database (platform-settings.ts) and copied here by each
+ * process, so the synchronous chain below can apply them without a query.
+ * Anything left empty keeps what the .env file says.
+ */
+export type LlmOverrides = {
+  primaryModel?: string | null;
+  primaryApiKey?: string | null;
+  backupModel?: string | null;
+  backupApiKey?: string | null;
+};
+
+// On globalThis, not in a module variable: Next.js can load this file once for
+// instrumentation (which runs the sync) and again for the routes, and both
+// must see the same values.
+const store = globalThis as typeof globalThis & { __chatgrainLlmOverrides?: LlmOverrides };
+
+export function setLlmOverrides(next: LlmOverrides) {
+  store.__chatgrainLlmOverrides = { ...next };
+}
+
+export function currentLlmOverrides(): LlmOverrides {
+  return store.__chatgrainLlmOverrides ?? {};
+}
+
+/**
+ * The chain with the admin's choices applied: the first entry is the main
+ * model, the second the backup. A backup chosen on an install whose .env has
+ * only one entry is added on the main entry's endpoint.
+ */
+export function applyLlmOverrides(
+  chain: LlmProvider[],
+  settings: LlmOverrides,
+): LlmProvider[] {
+  if (!chain.length) return chain;
+  const out = chain.map((provider) => ({ ...provider }));
+  const primaryModel = settings.primaryModel?.trim();
+  const primaryKey = settings.primaryApiKey?.trim();
+  const backupModel = settings.backupModel?.trim();
+  const backupKey = settings.backupApiKey?.trim();
+  if (primaryModel) out[0].model = primaryModel;
+  if (primaryKey) out[0].apiKey = primaryKey;
+  if (out[1]) {
+    if (backupModel) out[1].model = backupModel;
+    if (backupKey) out[1].apiKey = backupKey;
+  } else if (backupModel) {
+    out.push({
+      baseUrl: out[0].baseUrl,
+      apiKey: backupKey || out[0].apiKey,
+      model: backupModel,
+      label: `${out[0].label}_backup`,
+    });
+  }
+  return out;
+}
+
+/** The chain exactly as the .env file declares it, before admin overrides. */
+export function configuredLlmProviders(
   env: NodeJS.ProcessEnv = process.env,
 ): LlmProvider[] {
   // Named providers win outright when declared: mixing both forms would make
@@ -148,6 +206,17 @@ export function llmProviders(
     providers.push(slot);
   }
   return providers;
+}
+
+/**
+ * The chain to use. The admin's overrides apply to the live configuration
+ * only; a caller passing its own env (tests, scripts) gets that env verbatim.
+ */
+export function llmProviders(
+  env: NodeJS.ProcessEnv = process.env,
+): LlmProvider[] {
+  const chain = configuredLlmProviders(env);
+  return env === process.env ? applyLlmOverrides(chain, currentLlmOverrides()) : chain;
 }
 
 /** True when trying the next provider could plausibly succeed. */
@@ -190,6 +259,12 @@ export function providersForAgent(
   const chain = llmProviders(env);
   const baseUrl = agent.llmBaseUrl?.trim();
   const model = agent.modelName?.trim();
+  // A model chosen for this chatbot, on the platform's own endpoint and key:
+  // tried first, with the platform chain behind it. Empty means "platform
+  // default", which follows whatever the admin sets as the main model.
+  if (!baseUrl && model && chain.length && !chain.some((entry) => entry.model === model)) {
+    return [{ ...chain[0], model, label: "agent_model" }, ...chain];
+  }
   if (!baseUrl || !model) return chain;
   return [
     {

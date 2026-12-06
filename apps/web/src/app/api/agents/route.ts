@@ -7,7 +7,6 @@ import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { db } from "@/lib/db/client";
 import { agents, crawlJobs, sources } from "@/lib/db/schema";
 import { AppError, errorResponse, readJson } from "@/lib/http/errors";
-import { defaultLlmModel } from "@/lib/llm/client";
 import { recordAudit } from "@/lib/observability/audit";
 import { validatePublicUrl } from "@/lib/security/public-url";
 import { defaultAllowedDomains } from "@/lib/security/widget-token";
@@ -16,7 +15,8 @@ import { enforceCrawlPageLimit } from "@/lib/usage/limits";
 const createAgentSchema = z.object({
   name: z.string().trim().min(2).max(80),
   description: z.string().trim().max(500).default(""),
-  websiteUrl: z.url().optional(),
+  // "example.com" is accepted; validatePublicUrl adds the scheme and checks it.
+  websiteUrl: z.string().trim().max(2048).optional(),
   pageLimit: z.number().int().min(1).max(2_147_483_647).default(100),
 });
 
@@ -76,7 +76,8 @@ export async function POST(request: Request) {
             websiteUrl: websiteUrl?.origin,
           }),
           modelProvider: "ollama",
-          modelName: defaultLlmModel(),
+          // Empty is "platform default": it follows the main model set by an admin.
+          modelName: null,
         })
         .returning();
       if (!websiteUrl) return { agent, source: null, job: null };

@@ -84,19 +84,10 @@ export function AppShell({
         <div className="sidebar-logo">
           <Logo inverse />
         </div>
-      {/* A label, not a button.
-          This was a <button> with a chevron and no handler - it promised a
-          workspace switcher that does not exist, and the plan beneath the name
-          was the word "Community" hard-coded regardless of the actual plan.
-          The name itself is worth keeping and is the one part that was true:
-          it says whose data is on screen, which matters most when an
-          administrator is impersonating somebody. */}
-        <div className="workspace-identity">
-          <span className="workspace-avatar">
-            {identity.workspaceName.slice(0, 1).toUpperCase()}
-          </span>
-          <b>{identity.workspaceName}</b>
-        </div>
+      {/* No workspace label here: there is one workspace per account, the
+          profile button at the foot of the sidebar already names the person,
+          and an administrator acting as somebody else gets the impersonation
+          banner, which names the workspace. */}
 
         <nav className="sidebar-nav" aria-label="Product">
           <span className="sidebar-section-label">Workspace</span>
