@@ -27,6 +27,7 @@ import {
   hybridRetrieve,
   type RetrievalHit,
 } from "@/lib/rag/retrieve";
+import { isUrduScript } from "@/lib/voice/urdu-script";
 
 function asksForLatestLink(question: string) {
   return (
@@ -255,14 +256,19 @@ const GREETING_WORDS = new Set([
   // Texting shorthand, which the fuzzy pass below cannot reach: "gm" is two
   // letters and "gud" is two edits from "good", not one.
   "gm", "gn", "gud",
+  // In Urdu script, as a call transcribes them and as people type them.
+  "ہیلو", "ہیللو", "ہائے", "ہائی", "سلام", "السلام", "اسلام",
+  "علیکم", "وعلیکم", "آداب", "صبح", "شام", "بخیر",
 ]);
 const THANKS_WORDS = new Set([
   "thanks", "thank", "thankyou", "thx", "tysm", "ty", "shukriya", "shukria",
   "gracias", "merci", "danke", "cheers", "appreciate", "appreciated",
+  "شکریہ", "شکریا", "مہربانی", "تھینکس", "تھینک",
 ]);
 const FAREWELL_WORDS = new Set([
   "bye", "byee", "goodbye", "cya", "farewell", "adios", "khuda", "hafiz",
   "allah", "later",
+  "خدا", "حافظ", "اللہ", "بائے", "بائی",
 ]);
 /** Carried along with a greeting without turning it into a question. */
 const SOCIAL_FILLER = new Set([
@@ -275,6 +281,9 @@ const SOCIAL_FILLER = new Set([
   "kaise", "ho", "aap", "acha", "theek",
   // Connectors inside transliterated greetings: "assalam o alaikum".
   "o", "wa",
+  // Urdu script: "آپ کیسے ہیں", "کیا حال ہے", "جی بہت شکریہ".
+  "آپ", "کیا", "حال", "ہے", "ہیں", "ہو", "کیسے", "کیسی", "و", "جی", "بہت",
+  "اور", "یو", "سب", "خیر", "ٹھیک", "اچھا",
 ]);
 
 /**
@@ -292,11 +301,17 @@ const REACTION_WORDS = new Set([
   "perfect", "alright", "gotcha", "got", "understood", "hmm", "hmmm", "oh",
   "ohh", "ooh", "lol", "amazing", "interesting", "fine", "acha", "achha",
   "accha", "theek", "thik", "wah", "zabardast", "done", "noted",
+  "اچھا", "ٹھیک", "واہ", "زبردست", "اوکے", "اوہ", "ہمم", "کمال", "بہترین",
+  "سمجھ", "گیا", "گئی", "گئے",
 ]);
 
 /** "who are you", "are you a bot", "what can you do", "aap kaun ho". */
 const ABOUT_ASSISTANT =
   /^(?:(?:hi|hey|hello|ok|okay|so|and|btw)\s+)*(?:who\s+(?:are|r)\s+(?:you|u)|what\s+(?:are|r)\s+(?:you|u)|are\s+(?:you|u)\s+(?:a\s+|an\s+)?(?:bot|robot|human|real|person|ai|chatbot|machine)(?:\s+person)?|what\s+(?:can|do)\s+(?:you|u)\s+(?:do|help(?:\s+(?:me\s+)?with)?)|how\s+can\s+(?:you|u)\s+help(?:\s+me)?|what\s+is\s+your\s+name|whats\s+your\s+name|your\s+name|aap\s+kaun\s+(?:ho|hain)|tum\s+kaun\s+ho)(?:\s+(?:exactly|here|then|again))?$/;
+
+/** The same questions in Urdu script: "آپ کون ہیں", "تم کون ہو". */
+const ABOUT_ASSISTANT_URDU =
+  /^(?:(?:ہیلو|جی|اچھا)\s+)*(?:آپ|تم)\s+کون\s+(?:ہو|ہیں)|^آپ\s+کیا\s+کر\s+(?:سکتے|سکتی)\s+(?:ہو|ہیں)|^آپ\s+کا\s+نام\s+کیا\s+ہے/;
 
 function isLaughter(word: string) {
   return /^(?:ha){2,}h?$|^(?:he){2,}$|^l+o+l+$|^(?:hehe|hihi)+$/.test(word);
@@ -359,6 +374,9 @@ function withinOneEdit(a: string, b: string) {
  */
 function fuzzySocialKind(word: string): SmallTalkKind | "filler" | null {
   if (word.length < 3 || NEVER_SOCIAL.has(word)) return null;
+  // Latin script only. Short Urdu words sit one letter apart far too often:
+  // "شامل" (included) is one edit from "شام" (evening).
+  if (!/^[a-z0-9]+$/.test(word)) return null;
   const groups = [
     [GREETING_WORDS, "greeting"],
     [THANKS_WORDS, "thanks"],
@@ -401,7 +419,9 @@ export function smallTalkKind(question: string): SmallTalkKind | null {
       .match(/[\p{L}\p{N}]+/gu) ?? [];
   if (!words.length) return "greeting";
   if (words.length > 8) return null;
-  if (ABOUT_ASSISTANT.test(words.join(" "))) return "about_assistant";
+  if (ABOUT_ASSISTANT.test(words.join(" ")) || ABOUT_ASSISTANT_URDU.test(words.join(" "))) {
+    return "about_assistant";
+  }
 
   let kind: SmallTalkKind | null = null;
   let reacted = false;
@@ -510,7 +530,40 @@ function assistantTopics(agent: Agent) {
     .filter((topic): topic is string => Boolean(topic));
 }
 
-function fixedSocialReply(agent: Agent, kind: SmallTalkKind | "chat") {
+/**
+ * The fixed replies in Urdu, for a message written (or spoken) in Urdu script.
+ * On a call the English ones went to the English voice; in a chat they read as
+ * not having understood. Worded without a gendered verb, since the voice and
+ * the operator may be either.
+ */
+function urduSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question: string) {
+  if (kind === "greeting") {
+    const opening = /سلام/.test(question) ? "وعلیکم السلام!" : "جی، خوش آمدید!";
+    return `${opening} آپ کو کس چیز کے بارے میں جاننا ہے؟`;
+  }
+  if (kind === "thanks") return "خوشی ہوئی۔ کچھ اور پوچھنا ہو تو بتائیے۔";
+  if (kind === "farewell") return "آنے کا شکریہ۔ جب بھی ضرورت ہو، دوبارہ پوچھیے۔ اللہ حافظ۔";
+  if (kind === "about_assistant") {
+    return `میں ${agent.name} ہوں، اس ویب سائٹ کا اسسٹنٹ۔ اس کے بارے میں جو بھی پوچھنا ہو، پوچھیے۔`;
+  }
+  return "جی بہتر۔ کچھ اور جاننا ہو تو بتائیے۔";
+}
+
+/** The "not found" reply, in Urdu when the question was in Urdu script. */
+export function fallbackReply(agent: Agent, question: string, offerContact = false) {
+  if (isUrduScript(question) && !isUrduScript(agent.fallbackMessage)) {
+    const base = "معذرت، یہ بات اس ویب سائٹ کی معلومات میں نہیں ملی۔";
+    return offerContact
+      ? `${base}\n\nاگر آپ چاہیں تو اپنا فون نمبر یا ای میل دے دیں، ویب سائٹ کی ٹیم آپ سے رابطہ کرے گی۔`
+      : base;
+  }
+  return offerContact
+    ? `${agent.fallbackMessage}\n\nIf you would like, leave your contact details and the website team can follow up.`
+    : agent.fallbackMessage;
+}
+
+function fixedSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question = "") {
+  if (isUrduScript(question)) return urduSocialReply(agent, kind, question);
   if (kind === "greeting") return agent.welcomeMessage;
   if (kind === "thanks") {
     return "Happy to help. Is there anything else you would like to know?";
@@ -540,7 +593,7 @@ async function smallTalkAnswer(
   history: AnswerHistoryMessage[] = [],
   { voice = false }: { voice?: boolean } = {},
 ): Promise<AnswerResult> {
-  let answer = fixedSocialReply(agent, kind);
+  let answer = fixedSocialReply(agent, kind, question);
   if (kind === "acknowledgement" || kind === "about_assistant" || kind === "chat") {
     const written = await writeSmallTalkReply({
       message: question,
@@ -1450,10 +1503,13 @@ async function unsupportedAnswer(
       modelName: agent.modelName,
     }),
   });
-  const opening = written ?? agent.fallbackMessage;
+  const opening = written ?? fallbackReply(agent, question);
+  const coverHeading = isUrduScript(question)
+    ? "یہ ویب سائٹ ان موضوعات کے بارے میں بتاتی ہے:"
+    : "Here is what this website does cover:";
   return {
     answer: pages.length
-      ? `${opening}\n\nHere is what this website does cover:\n${list}`
+      ? `${opening}\n\n${coverHeading}\n${list}`
       : opening,
     grounded: false,
     confidence,
@@ -1637,9 +1693,7 @@ export async function answerQuestion(
     const repeatedFailure = previousAssistant?.grounded === false;
     return {
       answer:
-        repeatedFailure
-          ? `${agent.fallbackMessage}\n\nIf you would like, leave your contact details and the website team can follow up.`
-          : agent.fallbackMessage,
+        fallbackReply(agent, question, repeatedFailure),
       grounded: false,
       confidence,
       citations: [],
@@ -1678,7 +1732,7 @@ export async function answerQuestion(
     : listFallback?.answer ?? extracted?.answer ?? "";
   if (!answer) {
     return {
-      answer: agent.fallbackMessage,
+      answer: fallbackReply(agent, question),
       grounded: false,
       confidence,
       citations: [],
@@ -1847,9 +1901,7 @@ export async function* answerQuestionStream(
     const repeatedFailure = previousAssistant?.grounded === false;
     yield {
       type: "final",
-      answer: repeatedFailure
-        ? `${agent.fallbackMessage}\n\nIf you would like, leave your contact details and the website team can follow up.`
-        : agent.fallbackMessage,
+      answer: fallbackReply(agent, question, repeatedFailure),
       grounded: false,
       confidence,
       citations: [],
@@ -1947,7 +1999,7 @@ export async function* answerQuestionStream(
   if (!answer) {
     yield {
       type: "final",
-      answer: agent.fallbackMessage,
+      answer: fallbackReply(agent, question),
       grounded: false,
       confidence,
       citations: [],

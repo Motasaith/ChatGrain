@@ -11,6 +11,16 @@
  * the result is readable and, more to the point, understood by the model.
  */
 
+/** Mostly Arabic-script letters: Urdu (or Arabic/Persian) text. */
+export function isUrduScript(value: string) {
+  const arabic =
+    value.match(/[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]/g)
+      ?.length ?? 0;
+  if (!arabic) return false;
+  const latin = value.match(/[A-Za-z]/g)?.length ?? 0;
+  return arabic >= latin;
+}
+
 const CONSONANTS: Record<string, string> = {
   "क": "ک", "ख": "کھ", "ग": "گ", "घ": "گھ", "ङ": "ن",
   "च": "چ", "छ": "چھ", "ज": "ج", "झ": "جھ", "ञ": "ن",
