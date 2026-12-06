@@ -6124,12 +6124,19 @@ button {
   backdrop-filter: blur(18px);
 }
 
+/* Logo | links | buttons. The outer columns share the leftover space
+   equally, so the links sit in the true centre of the page whatever the
+   widths of the logo and the buttons. */
 .home-nav-inner {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   min-height: 68px;
   align-items: center;
   gap: 38px;
 }
+
+.home-nav-inner > :first-child { justify-self: start; }
+.home-nav-inner > .home-nav-actions { justify-self: end; }
 
 .home-nav-links {
   display: flex;
@@ -7836,6 +7843,12 @@ button {
 
   .home-menu-button {
     display: grid;
+  }
+
+  /* The links are hidden here: logo left, buttons right. */
+  .home-nav-inner {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px;
   }
 
   .home-mobile-menu {
