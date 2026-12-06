@@ -551,6 +551,7 @@ async function smallTalkAnswer(
       agentName: agent.name,
       topics: assistantTopics(agent),
       timeoutMs: voice ? 5_000 : 8_000,
+      voice,
       providers: providersForAgent({
         llmBaseUrl: agent.llmBaseUrl,
         llmApiKey: decryptSecret(agent.llmApiKeyEncrypted),
@@ -1775,7 +1776,7 @@ export async function* answerQuestionStream(
       return humanSupportAnswer(agent);
     }
     if (intent === "small_talk") {
-      return smallTalkAnswer(agent, "chat", question, history);
+      return smallTalkAnswer(agent, "chat", question, history, { voice });
     }
     const pinned = await findPinnedAnswer(agent.id, question);
     if (pinned) {

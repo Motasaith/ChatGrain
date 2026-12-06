@@ -111,7 +111,7 @@ Where the operator's instructions do not say otherwise:
  * screen but not by ear.
  */
 const SPOKEN_URDU_RULE = `
-- If the caller speaks Urdu or Roman Urdu, reply in Urdu written in Urdu script (for example "جی ہاں، ہم ڈیلیوری کرتے ہیں۔"), never in Roman Urdu, so it can be spoken. Product names, brand names and numbers can stay as they are.`;
+- If the caller speaks Urdu, Hindi, Roman Urdu or a mix of these with English, reply in Urdu written in Urdu script (for example "جی ہاں، ہم ڈیلیوری کرتے ہیں۔"). Never reply in Roman Urdu or Devanagari: the voice can only read Urdu script, and Roman Urdu comes out in an English accent. Product names, brand names and numbers can stay as they are.`;
 
 function spokenAnswerRules() {
   return process.env.TTS_VOICE_UR?.trim()
@@ -347,6 +347,7 @@ export async function writeSmallTalkReply({
   topics,
   providers,
   timeoutMs = 8_000,
+  voice = false,
 }: {
   message: string;
   history?: IntentHistoryMessage[];
@@ -354,6 +355,8 @@ export async function writeSmallTalkReply({
   topics: string[];
   providers?: LlmProvider[];
   timeoutMs?: number;
+  /** Spoken on a call: Urdu must come back in Urdu script. */
+  voice?: boolean;
 }): Promise<string | null> {
   const chain = providers?.length ? providers : llmProviders();
   if (!chain.length || !message.trim()) return null;
@@ -383,7 +386,7 @@ Reply like a friendly, natural person would:
 - If they ask who you are or what you can do, say you are ${agentName}, this website's assistant, and name what you can help with, using only the topics below.
 - Never state facts, prices, advice or general knowledge about anything. You only chat and point them to what you can help with.
 - Reply in the visitor's language and script (English, Urdu, Roman Urdu or other).
-- Do not start with a greeting unless they greeted you.
+- Do not start with a greeting unless they greeted you.${voice && process.env.TTS_VOICE_UR?.trim() ? SPOKEN_URDU_RULE : ""}
 
 Topics this website covers:
 ${covered || "- the website's products and services"}`,

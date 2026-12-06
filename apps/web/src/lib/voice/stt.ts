@@ -5,6 +5,7 @@ import { logger } from "@/lib/observability/logger";
 import { pcm16ToWav, pcmRms } from "@/lib/voice/audio";
 import { CAPTURE_SAMPLE_RATE } from "@/lib/voice/protocol";
 import { cleanTranscript } from "@/lib/voice/transcript";
+import { devanagariToUrdu, isMostlyDevanagari } from "@/lib/voice/urdu-script";
 
 /** Utterances quieter than this are treated as room noise, never transcribed. */
 const SILENCE_RMS = 0.006;
@@ -125,6 +126,21 @@ export function retryLanguage(detected: string | undefined) {
   return allowed[0];
 }
 
+/** A sentence in Urdu script; Whisper follows the script of its prompt. */
+const URDU_SCRIPT_HINT = "یہ گفتگو اردو میں ہے۔";
+
+function withUrduHint(prompt?: string) {
+  return prompt?.trim() ? `${prompt.trim()} ${URDU_SCRIPT_HINT}` : URDU_SCRIPT_HINT;
+}
+
+/** Urdu is one of the call languages (WHISPER_ALLOWED_LANGUAGES, default en,ur). */
+function urduAllowed() {
+  return (process.env.WHISPER_ALLOWED_LANGUAGES?.trim() || "en,ur")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .includes("ur");
+}
+
 export async function transcribeUtterance(
   pcm: Uint8Array,
   {
@@ -215,13 +231,31 @@ export async function transcribeUtterance(
       if (looksLikeNoise(payload)) return "";
       const retry = language ? undefined : retryLanguage(payload.language);
       if (retry && !partial) {
-        return transcribeUtterance(pcm, { language: retry, signal, prompt });
+        return transcribeUtterance(pcm, {
+          language: retry,
+          signal,
+          prompt: retry === "ur" ? withUrduHint(prompt) : prompt,
+        });
       }
       const text = cleanTranscript(payload.text || payload.transcription || "");
-      return isNoiseTranscript(text) ? "" : text;
+      if (isNoiseTranscript(text)) return "";
+      // Judged by the script, not the language label: Whisper can report
+      // Urdu, or be told Urdu, and still write Devanagari.
+      if (isMostlyDevanagari(text) && urduAllowed()) {
+        if (!partial && language !== "ur") {
+          return transcribeUtterance(pcm, {
+            language: "ur",
+            signal,
+            prompt: withUrduHint(prompt),
+          });
+        }
+        return devanagariToUrdu(text);
+      }
+      return text;
     }
     const text = cleanTranscript(await response.text());
-    return isNoiseTranscript(text) ? "" : text;
+    if (isNoiseTranscript(text)) return "";
+    return isMostlyDevanagari(text) && urduAllowed() ? devanagariToUrdu(text) : text;
   } catch (error) {
     if (signal?.aborted) return "";
     if (error instanceof TranscriptionError) throw error;
