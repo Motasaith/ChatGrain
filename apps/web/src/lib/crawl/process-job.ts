@@ -627,9 +627,12 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
       reusedChunkCount += reused?.value ?? 0;
       // Claim it for this run so the closing sweep, which removes anything not
       // carrying this job's id, does not delete a page that is still correct.
+      // The title is refreshed even when the text is not: title extraction
+      // improves over time, and reusing the stored one kept every page of a
+      // site that shares one <title> indistinguishable.
       await db
         .update(documents)
-        .set({ runId: jobId })
+        .set({ runId: jobId, title: page.title })
         .where(eq(documents.id, prior.id));
       recordPage({
         url: page.url,

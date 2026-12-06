@@ -518,9 +518,23 @@ export function asksToBreakCharacter(question: string) {
  * ungrounded would count it as a failure to answer, which is what produced the
  * contact form in the first place.
  */
+/**
+ * The agent's name as a visitor should see it, or null when it is a dashboard
+ * label rather than a persona.
+ *
+ * Owners name agents for their own list: "LFDS Agent", "Nataliecarole's
+ * Agent". Those reached visitors as "happy to help with anything about
+ * Nataliecarole's Agent". A persona name such as "Sara" is kept.
+ */
+export function visitorFacingName(name: string) {
+  const trimmed = name.trim();
+  if (!trimmed || /(?:'s|’s)?\s*(?:ai\s+)?(?:agent|bot|chatbot)$/i.test(trimmed)) return null;
+  return trimmed;
+}
+
 function characterDeclineAnswer(agent: Agent): AnswerResult {
   return {
-    answer: `I can't share or change how I have been set up, but I am happy to help with anything about ${agent.name}. What would you like to know?`,
+    answer: "I can't share or change how I have been set up, but I am happy to help with anything on this website. What would you like to know?",
     billable: false,
     grounded: true,
     confidence: 1,
@@ -564,7 +578,10 @@ function urduSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question: s
   if (kind === "thanks") return "خوشی ہوئی۔ کچھ اور پوچھنا ہو تو بتائیے۔";
   if (kind === "farewell") return "آنے کا شکریہ۔ جب بھی ضرورت ہو، دوبارہ پوچھیے۔ اللہ حافظ۔";
   if (kind === "about_assistant") {
-    return `میں ${agent.name} ہوں، اس ویب سائٹ کا اسسٹنٹ۔ اس کے بارے میں جو بھی پوچھنا ہو، پوچھیے۔`;
+    const name = visitorFacingName(agent.name);
+    return name
+      ? `میں ${name} ہوں، اس ویب سائٹ کا اسسٹنٹ۔ اس کے بارے میں جو بھی پوچھنا ہو، پوچھیے۔`
+      : "میں اس ویب سائٹ کا اسسٹنٹ ہوں۔ اس کے بارے میں جو بھی پوچھنا ہو، پوچھیے۔";
   }
   return "جی بہتر۔ کچھ اور جاننا ہو تو بتائیے۔";
 }
@@ -604,7 +621,8 @@ function fixedSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question =
     return "Thanks for stopping by. Come back any time you need a hand.";
   }
   if (kind === "about_assistant") {
-    return `I'm ${agent.name}, the assistant on this website. Ask me anything about what it offers and I'll point you to the right place.`;
+    const name = visitorFacingName(agent.name);
+    return `I'm ${name ? `${name}, ` : ""}the assistant on this website. Ask me anything about what it offers and I'll point you to the right place.`;
   }
   return "Glad to hear it. Anything else I can help you with?";
 }
@@ -634,7 +652,7 @@ async function smallTalkAnswer(
         role,
         content,
       })),
-      agentName: agent.name,
+      agentName: visitorFacingName(agent.name) ?? undefined,
       topics: assistantTopics(agent),
       timeoutMs: voice ? 5_000 : 8_000,
       voice,
@@ -692,8 +710,17 @@ async function conversationIntent(
       modelName: agent.modelName,
     }),
   });
+  // "List all tools" came back as small talk - read as "what can you do" -
+  // and the visitor got "Glad to hear it". A message that opens by asking for
+  // something is a request, whatever the classifier thought.
+  if (intent === "small_talk" && REQUEST_OPENING.test(question.trim())) {
+    return "knowledge" as const;
+  }
   return intent;
 }
+
+const REQUEST_OPENING =
+  /^(?:(?:please|pls|can you|could you)\s+)?(?:list|show|give|send|find|compare|explain|recommend|suggest|tell me about|share)\b/i;
 
 function contactPageScore(hit: RetrievalHit) {
   let pathname = "";
@@ -749,6 +776,42 @@ function contactDetails(content: string) {
   return { emails, phones };
 }
 
+/**
+ * Phone numbers the site itself labels as a way to reach it, and its email
+ * addresses, from any page. A bare number on a product page could be a model
+ * or an order number, so only a number next to "WhatsApp", "call", "phone"
+ * and the like counts.
+ */
+export function labelledContacts(hits: Array<{ content: string; url?: string | null }>) {
+  const phones = new Map<string, string>();
+  const emails = new Set<string>();
+  for (const hit of hits) {
+    for (const match of hit.content.matchAll(
+      /\b(?:whats\s?app|call(?:\s+us)?|phone|contact(?:\s+us)?|helpline|mobile|tel)\b[^\d+\n]{0,25}(\+?\d[\d\s-]{8,16}\d)/gi,
+    )) {
+      // Page layouts number their steps: "WhatsApp support +92 303 664 9400
+      // 03 Refund & returns" is the number followed by step "03".
+      const number = match[1].replace(/(?:[\s-]\d{1,2})+$/, "").trim();
+      const digits = number.replace(/\D/g, "");
+      if (digits.length < 10 || digits.length > 15) continue;
+      // "+92 303 664 9400" and "0303 6649400" are one number.
+      const key = digits.slice(-10);
+      if (!phones.has(key)) phones.set(key, number);
+    }
+    // Only the site's own addresses: a privacy policy quotes other companies'.
+    let host = "";
+    try {
+      host = hit.url ? new URL(hit.url).hostname.replace(/^www\./, "") : "";
+    } catch {
+      host = "";
+    }
+    for (const email of hit.content.match(EMAIL_PATTERN) ?? []) {
+      if (host && email.toLowerCase().endsWith(`@${host}`)) emails.add(email);
+    }
+  }
+  return { phones: [...phones.values()].slice(0, 2), emails: [...emails].slice(0, 2) };
+}
+
 async function humanSupportAnswer(agent: Agent) {
   const hits = await hybridRetrieve(
     agent.id,
@@ -766,6 +829,26 @@ async function humanSupportAnswer(agent: Agent) {
     validContactHit && contactPageScore(validContactHit) >= 3
     ? contactDetails(validContactHit.content)
     : { emails: [], phones: [] };
+  if (!details.phones.length || !details.emails.length) {
+    // Gionee's contact page is a form; its WhatsApp number is on the refund
+    // page. Visitors asking "phone number" got the form and no number.
+    // A plain text match, not a semantic search: product pages outrank a
+    // refund policy for "phone number", and the number was never retrieved.
+    const elsewhere = labelledContacts(
+      await db
+        .execute<{ content: string; url: string | null }>(sql`
+          select c.content, d.canonical_url as url
+          from chunks c join documents d on d.id = c.document_id
+          where c.agent_id = ${agent.id}
+            and c.content ~* '(whats ?app|call us|phone|helpline|contact us|mobile)[^0-9]{0,25}[+]?[0-9]'
+          order by length(d.canonical_url)
+          limit 30
+        `)
+        .catch(() => []),
+    );
+    if (!details.phones.length) details.phones = elsewhere.phones;
+    if (!details.emails.length) details.emails = elsewhere.emails;
+  }
   const direct = [
     details.emails.length
       ? `Email: ${details.emails.join(", ")}`
@@ -1063,10 +1146,18 @@ export function contextualRetrievalQuestion(
       question.trim(),
     );
   if (!refersBack) return question;
+  // A pronoun standing on its own as the object ("which technologies do you
+  // use for that?") means the subject is in an earlier turn, however many
+  // other words the question has. Searching on "technologies use" alone found
+  // the homepage, and the agent said the mobile app page did not list them.
+  const pointsBack =
+    /\b(?:for|about|of|with|in|on|to|from|into|behind|regarding|do|does|offer|provide)\s+(?:that|this|it|them|those|these)\s*(?:[?.!,]|$)/i.test(
+      question.trim(),
+    );
   // Names its own subject, so it stands alone. Counted without the request
   // words: "can you provide me link to that product" has five content words
   // and no subject at all.
-  if (subjectTerms(question).length >= 2) return question;
+  if (!pointsBack && subjectTerms(question).length >= 2) return question;
   // Walk back past other follow-ups to the question that named the subject.
   // "whats the price of this product" after "can you link that product" has to
   // reach "Series 11 Smart Watch", two turns up: the turn immediately before
@@ -1284,6 +1375,29 @@ export function pageLanguageOf(hits: RetrievalHit[]) {
 }
 
 /**
+ * Words websites use for things visitors ask about in other words.
+ *
+ * Kept short and generic on purpose: each entry is a phrasing seen from real
+ * visitors where the page uses a different term and nothing else in the
+ * question matched it. "show me some of your past work" found the homepage
+ * and the agent said there was no portfolio, while /portfolios/ existed.
+ */
+const COMMON_PHRASINGS: Array<[RegExp, string]> = [
+  [/\b(?:past|previous|recent|your|sample|samples of)\s+(?:work|projects?|clients?)\b|\bcase stud(?:y|ies)\b|\bwork samples?\b|\bwhat have you (?:built|made|done)\b/i, "portfolio projects case studies"],
+  [/\b(?:money back|get (?:my|a) refund|return (?:it|this|my)|cancel(?:lation)? polic)/i, "refund returns cancellation policy"],
+  [/\b(?:opening|business|office|working)\s+(?:hours|times?)\b|\bwhen (?:are|is) (?:you|it|the shop|the office) open\b|\btimings?\b/i, "opening hours timings"],
+  [/\b(?:hiring|vacanc(?:y|ies)|internships?|careers?|naukri)\b/i, "careers job openings"],
+  // The alternatives page is a comparison table: it never says "competitor".
+  [/\b(?:competitors?|competition|rivals?|similar (?:tools|products|services|apps)|instead of you)\b/i, "alternatives compare comparison vs"],
+];
+
+export function withCommonPhrasings(question: string) {
+  const extra = COMMON_PHRASINGS.filter(([pattern]) => pattern.test(question))
+    .map(([, terms]) => terms);
+  return extra.length ? `${question}\n${extra.join(" ")}` : question;
+}
+
+/**
  * Retrieval, with one repair attempt when the first pass finds nothing good.
  *
  * A misspelled word costs more than it looks like it should: the keyword,
@@ -1303,13 +1417,19 @@ async function retrieveWithRepair(
   const limit = asksForCorpusOverview(question)
     ? OVERVIEW_RETRIEVAL_LIMIT
     : undefined;
-  const hits = await hybridRetrieve(agent.id, retrievalQuestion, limit);
+  const hits = await hybridRetrieve(
+    agent.id,
+    withCommonPhrasings(retrievalQuestion),
+    limit,
+  );
   const confidence = retrievalConfidence(hits[0]);
   if (confidence >= threshold) return { hits, confidence };
 
   const rewritten = await rewriteSearchQuery({
-    question,
-    siteName: agent.name,
+    // A follow-up carries its subject from earlier turns; rewriting the bare
+    // "what about for that" has nothing to work with.
+    question: retrievalQuestion.includes("\n") ? retrievalQuestion : question,
+    siteName: visitorFacingName(agent.name) ?? undefined,
     pageLanguage: pageLanguageOf(hits),
     providers: providersForAgent({
       llmBaseUrl: agent.llmBaseUrl,
@@ -1537,7 +1657,10 @@ export function citedEvidence(answer: string, hits: RetrievalHit[]) {
 
 export function cleanGeneratedAnswer(answer: string) {
   return answer
-    .replace(/\s*\[[\d,\s]{1,30}\](?=[\s,.;:!?)]|$)/g, "")
+    // Adjacent markers ("[1][4].") and Urdu and Hindi punctuation ("[4]۔",
+    // "[1]।") count as a boundary too; without them the first marker reached
+    // the visitor.
+    .replace(/\s*\[[\d,\s]{1,30}\](?=[\s,.;:!?)\[*_۔،؟।]|$)/g, "")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -1593,12 +1716,59 @@ export function verifyContactLinks(answer: string, sourceText: string) {
     .replace(/(^|[\s(])((?:https?:\/\/)?wa\.me\/\d{7,15})/gi, (whole, before: string, url: string) => {
       const fixed = fix(url);
       return fixed === url ? whole : `${before}${fixed ?? ""}`;
+    })
+    // Plain addresses too. Asked about refunds, an agent told a visitor to
+    // write to support@ a domain whose only address is info@.
+    .replace(EMAIL_PATTERN, (email: string) => {
+      if (sourceLower.includes(email.toLowerCase())) return email;
+      const knownEmails = [
+        ...new Set((sourceText.match(EMAIL_PATTERN) ?? []).map((value) => value.toLowerCase())),
+      ];
+      return knownEmails[0] ?? "the contact page on the website";
     });
 }
+
+const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}\b/gi;
 
 /** Everything the answer may take a contact detail from. */
 function contactSource(agent: Agent, hits: RetrievalHit[]) {
   return [agent.fallbackMessage, agent.description, ...hits.map((hit) => `${hit.url ?? ""} ${hit.content}`)].join("\n");
+}
+
+const contactPageCache = new Map<string, { at: number; text: string }>();
+
+/**
+ * The contact source, plus the site's contact page when the answer quotes a
+ * contact detail. Evidence about refunds rarely includes the contact page, so
+ * without it a correct address had nothing to be checked against and an
+ * invented one had nothing to be replaced with.
+ */
+async function contactSourceFor(agent: Agent, hits: RetrievalHit[], answer: string) {
+  const base = contactSource(agent, hits);
+  if (!/@|tel:|wa\.me/i.test(answer)) return base;
+  const cached = contactPageCache.get(agent.id);
+  if (cached && Date.now() - cached.at < 10 * 60_000) return `${base}\n${cached.text}`;
+  let text = "";
+  try {
+    const found = await hybridRetrieve(agent.id, "contact us support email phone customer service", 10);
+    text = found
+      .filter((hit) => hit.url && contactPageScore(hit) > 0)
+      .sort((a, b) => contactPageScore(b) - contactPageScore(a))
+      .slice(0, 2)
+      .map((hit) => `${hit.url} ${hit.content}`)
+      .join("\n");
+  } catch (error) {
+    logger.warn({ error, agentId: agent.id }, "Contact page lookup failed");
+  }
+  contactPageCache.set(agent.id, { at: Date.now(), text });
+  return `${base}\n${text}`;
+}
+
+/** Whether a reply asks the visitor which of several things they meant. */
+export function asksVisitorToChoose(answer: string) {
+  return /\b(?:which|what)\s+(?:one|product|item|page|course|service|model|pack|tool|option)\b[^.!?]{0,80}\?|\bcould you (?:please )?(?:let me know|tell me|specify|clarify|confirm) which\b|\bkaun\s?(?:sa|si|se)\b[^.!?]{0,60}\?/i.test(
+    answer,
+  );
 }
 
 export function addRequestedEvidenceLinks(
@@ -1610,6 +1780,9 @@ export function addRequestedEvidenceLinks(
     asksForRelatedContent(question) ||
     /\b(?:article|link|url|page|post)\b/i.test(question);
   if (!requested || /https?:\/\/\S+/i.test(answer)) return answer;
+  // "Which product do you mean?" followed by a link to one of them answers
+  // the question it just asked the visitor to clarify.
+  if (asksVisitorToChoose(answer)) return answer;
   const seen = new Set<string>();
   const links = hits
     .filter((hit): hit is RetrievalHit & { url: string } => {
@@ -1781,6 +1954,33 @@ async function siteTopics(agentId: string, hits: RetrievalHit[]) {
  * answers from outside the site. The fixed message is only the fallback when
  * the model is slow or unreachable.
  */
+/**
+ * A "this is outside what I can help with" reply the visitor has already had.
+ *
+ * Operators' prompts tell the model to say it can only help with the website,
+ * and at low temperature it says so in the same words every time: "what's the
+ * weather" and "write me a python script" got an identical paragraph. Only a
+ * repeated refusal is replaced. A repeated factual answer is left alone,
+ * because two questions can rightly have the same answer.
+ */
+export function repeatsScopeRefusal(answer: string, history: AnswerHistoryMessage[]) {
+  if (!SCOPE_REFUSAL.test(answer)) return false;
+  const words = (value: string) =>
+    new Set(value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+  const mine = words(answer);
+  if (mine.size < 6) return false;
+  return history.some((message) => {
+    if (message.role !== "assistant") return false;
+    const theirs = words(message.content);
+    let shared = 0;
+    for (const word of mine) if (theirs.has(word)) shared += 1;
+    return shared / (mine.size + theirs.size - shared) >= 0.7;
+  });
+}
+
+const SCOPE_REFUSAL =
+  /\b(?:can|could) only (?:help|assist|answer)\b|\bonly (?:able to )?(?:help|assist|answer) with\b|\boutside (?:of )?(?:what i can|the scope|my scope)\b|\bcan(?:not|'t|’t) help with (?:that|this)\b/i;
+
 async function noAnswerReply(
   agent: Agent,
   question: string,
@@ -1791,7 +1991,7 @@ async function noAnswerReply(
   const note = ownerContactNote(agent);
   const written = await writeDecline({
     question,
-    agentName: agent.name,
+    agentName: visitorFacingName(agent.name) ?? undefined,
     topics: await siteTopics(agent.id, hits),
     history: afterLastHandoff(history).map(({ role, content }) => ({ role, content })),
     ownerNote: note,
@@ -1843,7 +2043,7 @@ async function unsupportedAnswer(
   // the model is slow or unreachable, so this costs phrasing, never the reply.
   const written = await writeDecline({
     question,
-    agentName: agent.name,
+    agentName: visitorFacingName(agent.name) ?? undefined,
     topics: pages.map((hit) => hit.title),
     providers: providersForAgent({
       llmBaseUrl: agent.llmBaseUrl,
@@ -2026,10 +2226,7 @@ export async function answerQuestion(
     if (generated.status === "answered") {
       return {
         answer: addRequestedEvidenceLinks(
-          verifyContactLinks(
-            cleanGeneratedAnswer(generated.text),
-            contactSource(agent, imageEvidence),
-          ),
+          verifyContactLinks(cleanGeneratedAnswer(generated.text), await contactSourceFor(agent, imageEvidence, cleanGeneratedAnswer(generated.text))),
           question,
           imageEvidence,
         ),
@@ -2086,15 +2283,12 @@ export async function answerQuestion(
       : extractiveAnswer(question, evidenceHits);
   const answer = answered
     ? addRequestedEvidenceLinks(
-        verifyContactLinks(
-          cleanGeneratedAnswer(answered),
-          contactSource(agent, evidenceHits),
-        ),
+        verifyContactLinks(cleanGeneratedAnswer(answered), await contactSourceFor(agent, evidenceHits, cleanGeneratedAnswer(answered))),
         question,
         evidenceHits,
       )
     : listFallback?.answer ?? extracted?.answer ?? "";
-  if (!answer) {
+  if (!answer || repeatsScopeRefusal(answer, history)) {
     return {
       answer: await noAnswerReply(agent, question, history, hits),
       grounded: false,
@@ -2360,16 +2554,13 @@ export async function* answerQuestionStream(
     generated || listFallback ? null : extractiveAnswer(question, evidenceHits);
   const answer = generated
     ? addRequestedEvidenceLinks(
-        verifyContactLinks(
-          cleanGeneratedAnswer(generated),
-          contactSource(agent, evidenceHits),
-        ),
+        verifyContactLinks(cleanGeneratedAnswer(generated), await contactSourceFor(agent, evidenceHits, cleanGeneratedAnswer(generated))),
         question,
         evidenceHits,
       )
     : listFallback?.answer ?? extracted?.answer ?? "";
 
-  if (!answer) {
+  if (!answer || repeatsScopeRefusal(answer, history)) {
     yield {
       type: "final",
       answer: await noAnswerReply(agent, question, history, hits, { voice }),

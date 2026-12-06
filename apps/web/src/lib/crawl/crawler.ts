@@ -20,6 +20,7 @@ import {
   type SiteBrand,
 } from "./extract";
 import { systemCrawlPageLimit } from "@/lib/usage/limits";
+import { placeholderReason } from "./placeholder";
 
 export type CrawlOptions = {
   url: string;
@@ -988,6 +989,8 @@ export async function crawlWebsite({
         reason: `Redirected to ${page.url}`,
       });
     }
+    const placeholder =
+      page.text.length < 120 ? null : placeholderReason(page.text, `${page.title} ${page.url}`);
     if (page.text.length < 120) {
       onPage?.({
         url: page.url,
@@ -996,6 +999,13 @@ export async function crawlWebsite({
         reason: canRender
           ? `Only ${page.text.length} characters of text were extracted.`
           : `Only ${page.text.length} characters of text were extracted. The page may need JavaScript to show its content.`,
+      });
+    } else if (placeholder) {
+      onPage?.({
+        url: page.url,
+        outcome: "thin",
+        title: page.title,
+        reason: placeholder,
       });
     } else if (contentHashes.has(page.contentHash)) {
       onPage?.({

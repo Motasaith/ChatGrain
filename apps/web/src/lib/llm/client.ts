@@ -75,6 +75,9 @@ const WRITTEN_ANSWER_RULES = `Where the operator's instructions do not say other
 - Compose the answer in your own words. Do not copy sentences or fragments from the evidence, and never stitch fragments together into a reply.
 - The evidence is extracted from web pages, so it contains leftovers that are not prose: step numbers, list markers, button and menu labels, headings sitting directly against body text. Never reproduce these. Read through them to the meaning and state it as a sentence.
 - Use simple Markdown only when it improves readability. When the visitor asks for an article, link, or related content, use the supplied evidence URLs as clickable Markdown links.
+- Reply in the language and script of the current question: Roman Urdu gets Roman Urdu, Urdu script gets Urdu script, English gets English. Speak for the business as "we" and "our", never "your".
+- When you name a page in a link, the link must be that page's own URL from the evidence. Do not label one page's URL as another page.
+- If the question has nothing to do with this website, answer in one or two sentences that respond to what was actually asked, then name one or two things from the evidence you can help with. Never repeat an earlier reply of yours word for word.
 - Cite every factual claim with the matching evidence number such as [1].`;
 
 /**
@@ -254,6 +257,8 @@ Examples:
 "How does customer support software work?" -> KNOWLEDGE
 "cool" -> SMALL_TALK
 "haha nice, are you a real person?" -> SMALL_TALK
+"List all tools" -> KNOWLEDGE
+"show me your products" -> KNOWLEDGE
 "what can you help me with" -> SMALL_TALK
 "acha theek hai" -> SMALL_TALK
 
@@ -471,6 +476,18 @@ Reply with JSON only, no other text:
  *
  * Returns null on any failure so the caller can use a fixed reply instead.
  */
+/**
+ * A reply cut off by the token limit, trimmed back to its last full sentence.
+ * Null when not even one sentence survived, so the caller's fixed reply is
+ * used instead of half a thought.
+ */
+export function wholeSentences(text: string) {
+  const trimmed = text.trim();
+  if (/[.!?۔؟।)]$|\p{Extended_Pictographic}$/u.test(trimmed)) return trimmed;
+  const end = Math.max(...[".", "!", "?", "۔", "؟", "।"].map((mark) => trimmed.lastIndexOf(mark)));
+  return end > 0 ? trimmed.slice(0, end + 1) : null;
+}
+
 export async function writeSmallTalkReply({
   message,
   history = [],
@@ -482,7 +499,7 @@ export async function writeSmallTalkReply({
 }: {
   message: string;
   history?: IntentHistoryMessage[];
-  agentName: string;
+  agentName?: string;
   topics: string[];
   providers?: LlmProvider[];
   timeoutMs?: number;
@@ -509,12 +526,12 @@ export async function writeSmallTalkReply({
       messages: [
         {
           role: "system",
-          content: `You are ${agentName}, the assistant on one company's website. The visitor sent a social message (a greeting, a reaction such as "cool" or "ok", thanks, or a question about you), not a request for information.
+          content: `You are ${agentName ? `${agentName}, ` : ""}the assistant on one company's website. The visitor sent a social message (a greeting, a reaction such as "cool" or "ok", thanks, or a question about you), not a request for information.
 
 Reply like a friendly, natural person would:
 - One or two short sentences. No markdown, no lists, no links.
 - React to what they actually said, using the conversation so far.
-- If they ask who you are or what you can do, say you are ${agentName}, this website's assistant, and name what you can help with, using only the topics below.
+- If they ask who you are or what you can do, say you are ${agentName ? `${agentName}, ` : ""}this website's assistant, and name what you can help with, using only the topics below.
 - Never state facts, prices, advice or general knowledge about anything. You only chat and point them to what you can help with.
 - Reply in the visitor's language and script (English, Urdu, Roman Urdu or other).
 - Do not start with a greeting unless they greeted you.${voice && process.env.TTS_VOICE_UR?.trim() ? SPOKEN_URDU_RULE : ""}
@@ -528,7 +545,9 @@ ${covered || "- the website's products and services"}`,
         },
       ],
       temperature: 0.6,
-      max_tokens: 160,
+      // Thinking is billed against this too; at 160 a reply to "who are you?"
+      // stopped at "What would you like to".
+      max_tokens: 320,
       stream: false,
       ...reasoningOptions(),
     });
@@ -557,7 +576,7 @@ ${covered || "- the website's products and services"}`,
         if (!last) continue;
         return null;
       }
-      return text.replace(/^["']|["']$/g, "").slice(0, 400);
+      return wholeSentences(text.replace(/^["']|["']$/g, "").slice(0, 400));
     } catch {
       if (!last) continue;
       return null;
@@ -1148,7 +1167,7 @@ export async function writeDecline({
   providers,
 }: {
   question: string;
-  agentName: string;
+  agentName?: string;
   /** Page titles from this site, so "what we do cover" is never invented. */
   topics: string[];
   /** The last few turns, so a follow-up such as "and the price?" is understood. */
@@ -1177,12 +1196,12 @@ export async function writeDecline({
       messages: [
         {
           role: "system",
-          content: `You are ${agentName}, the assistant on one website. The website's own pages do not answer the visitor's latest message, or the message is unclear. Write your reply to it.
+          content: `You are ${agentName ? `${agentName}, ` : ""}the assistant on one website. The website's own pages do not answer the visitor's latest message, or the message is unclear. Write your reply to it.
 
 Choose the most helpful of these:
 - If the message is unclear, garbled, cut off, or a word looks misheard (voice input often mishears names), say what you think they may mean and ask them to say it again. If it sounds like one of the topics below, suggest that topic.
 - If it is a question the website does not cover, say so plainly, naming what they asked about in their own words, then point to one or two related topics from the list below, or ask a short question that helps you help them.
-- If it is about something unrelated to this website (general knowledge, other companies, coding, news), say kindly that you are here for this website, and mention what you can help with.
+- If it is about something unrelated to this website (general knowledge, other companies, coding, news, sport, weather), say kindly, naming what they asked in a few words (for example "I can't check cricket scores"), that you are here for this website, and mention one thing you can help with.
 
 Never:
 - answer the question, even partly, or add any fact, number, price, tip, definition or advice about it;
@@ -1192,7 +1211,7 @@ Never:
 Style:
 - Reply in the language and script of the visitor's latest message: Urdu script gets Urdu script, Roman Urdu gets Roman Urdu, English gets English. Hindi in Devanagari gets Urdu in Urdu script.
 - Two or three short, warm, natural sentences in the first person. No greeting, no bullet points${voice ? ", no links, no markdown: it will be spoken aloud" : ", no markdown except links copied from the contact note"}.
-- Do not start with "I couldn't find" or "Sorry"; vary your wording.${
+- Do not start with "I couldn't find" or "Sorry"; vary your wording. If the recent conversation already has a reply like this from you, word this one differently and do not repeat its sentences.${
             ownerNote
               ? `\n\nThe website team's contact note. When you cannot help, end with how to reach them, copying the phone numbers, links and emails from it exactly:\n${ownerNote.slice(0, 600)}`
               : ""
