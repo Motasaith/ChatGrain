@@ -44,7 +44,7 @@ export function HomepageNav() {
   return (
     <header className="home-nav">
       <div className="home-shell home-nav-inner">
-        <Logo />
+        <Logo tagline />
         <nav className="home-nav-links" aria-label="Main navigation">
           <a href="#workflow">How it works</a>
           <a href="#platform">Platform</a>

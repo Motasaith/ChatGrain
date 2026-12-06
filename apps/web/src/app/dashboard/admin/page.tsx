@@ -6,6 +6,7 @@ import {
   BarChart3,
   Bot,
   Clock3,
+  Cpu,
   FileText,
   Gauge,
   History,
@@ -26,6 +27,7 @@ import { PersonDetail, WorkspaceDetail } from "./detail-tabs";
 import { QualityTab, WaitingTab } from "./insight-tabs";
 import { OverviewTab } from "./overview-tab";
 import { SystemTab } from "./system-tab";
+import { ModelsTab } from "./models-tab";
 import { type AdminSearchParams, adminHref, readParam } from "./shared";
 
 export const dynamic = "force-dynamic";
@@ -41,6 +43,7 @@ const TABS = [
   { id: "sessions", label: "Editing sessions", icon: History, description: "Administrator edits, each one a restore point." },
   { id: "audit", label: "Audit trail", icon: ScrollText, description: "Who changed what, and when." },
   { id: "logs", label: "Logs", icon: FileText, description: "Worker and maintenance events." },
+  { id: "models", label: "AI models", icon: Cpu, description: "The main and backup model, and their API keys." },
   { id: "system", label: "System", icon: Server, description: "Maintenance, e-mail, workers, retention, storage and releases." },
 ] as const;
 
@@ -174,6 +177,7 @@ export default async function AdminPage({
           {!detail && tab === "sessions" ? <SessionsTab params={params} /> : null}
           {!detail && tab === "audit" ? <AuditTab params={params} /> : null}
           {!detail && tab === "logs" ? <LogsTab params={params} /> : null}
+          {!detail && tab === "models" ? <ModelsTab /> : null}
           {!detail && tab === "system" ? <SystemTab adminEmail={context.email} /> : null}
         </div>
       </div>

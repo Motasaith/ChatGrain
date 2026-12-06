@@ -4,6 +4,7 @@ import {
   isRetryableStatus,
   llmProviders,
   type LlmProvider,
+  currentLlmOverrides,
 } from "./providers";
 
 type GenerateAnswerInput = {
@@ -186,6 +187,7 @@ export function reasoningOptions(): { reasoning_effort?: string } {
 
 export function defaultLlmModel() {
   return (
+    currentLlmOverrides().primaryModel?.trim() ||
     process.env.LLM_MODEL?.trim() ||
     process.env.VISION_LLM_MODEL?.trim() ||
     process.env.OLLAMA_MODEL?.trim() ||

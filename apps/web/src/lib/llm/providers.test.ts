@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LLM_MODEL,
+  applyLlmOverrides,
   isRetryableStatus,
+  setLlmOverrides,
   llmProviders,
   providersForAgent,
 } from "./providers";
@@ -155,9 +157,68 @@ describe("providersForAgent", () => {
     expect(
       providersForAgent({ llmBaseUrl: "https://x/v1", modelName: null }, installation),
     ).toHaveLength(1);
-    expect(
-      providersForAgent({ llmBaseUrl: null, modelName: "some-model" }, installation),
-    ).toHaveLength(1);
+  });
+
+  it("puts a chatbot's own model first, on the platform endpoint, with the chain behind it", () => {
+    const chain = providersForAgent({ llmBaseUrl: null, modelName: "some-model" }, installation);
+    expect(chain.map((entry) => [entry.label, entry.model])).toEqual([
+      ["agent_model", "some-model"],
+      ["primary", "gemma4:31b"],
+    ]);
+    expect(chain[0].baseUrl).toBe("https://ollama.com/v1");
+  });
+
+  it("adds nothing when the chatbot's model is already in the chain, or empty", () => {
+    expect(providersForAgent({ llmBaseUrl: null, modelName: "gemma4:31b" }, installation)).toHaveLength(1);
+    expect(providersForAgent({ llmBaseUrl: null, modelName: null }, installation)).toHaveLength(1);
+  });
+});
+
+describe("admin overrides", () => {
+  const twoEntries = llmProviders(
+    env({
+      LLM_PROVIDERS: "ollama",
+      LLM_OLLAMA_BASE_URL: "https://ollama.com/v1",
+      LLM_OLLAMA_MODEL: "beam",
+      LLM_OLLAMA_API_KEY: "env_main",
+      LLM_OLLAMA_MODEL_2: "deepseek",
+      LLM_OLLAMA_API_KEY_2: "env_backup",
+    }),
+  );
+
+  it("replaces the main and backup model and key", () => {
+    const chain = applyLlmOverrides(twoEntries, {
+      primaryModel: "new-main",
+      primaryApiKey: "admin_main",
+      backupModel: "new-backup",
+    });
+    expect(chain.map((entry) => [entry.model, entry.apiKey])).toEqual([
+      ["new-main", "admin_main"],
+      ["new-backup", "env_backup"],
+    ]);
+    // The input chain is not modified.
+    expect(twoEntries[0].model).toBe("beam");
+  });
+
+  it("keeps the .env chain when nothing is set", () => {
+    expect(applyLlmOverrides(twoEntries, {})).toEqual(twoEntries);
+  });
+
+  it("adds a backup on the main endpoint when the .env has only one entry", () => {
+    const one = twoEntries.slice(0, 1);
+    const chain = applyLlmOverrides(one, { backupModel: "spare" });
+    expect(chain).toHaveLength(2);
+    expect(chain[1]).toMatchObject({ model: "spare", apiKey: "env_main", baseUrl: "https://ollama.com/v1" });
+  });
+
+  it("applies only to the live configuration, not to an env passed in", () => {
+    setLlmOverrides({ primaryModel: "from-admin" });
+    try {
+      expect(llmProviders(env({ LLM_MODEL: "from-env" }))[0].model).toBe("from-env");
+      expect(llmProviders()[0].model).toBe("from-admin");
+    } finally {
+      setLlmOverrides({});
+    }
   });
 });
 

@@ -13,7 +13,8 @@ export const siteLinks: Array<[label: string, href: string]> = [
   ["Pricing", "/pricing"],
   ["Use cases", "/use-cases"],
   ["Docs", "/docs"],
-  ["Alternatives", "/alternatives"],
+  // "Alternatives" stays in the footer: comparison pages are for search and
+  // for people already deciding, not a main destination.
 ];
 
 /** Spinner swap for links into the dashboard, which renders slowly. */
@@ -39,7 +40,7 @@ export function SiteNav() {
         {/* Logo is itself the link home; wrapping it in another <a> nests
             links, which browsers repair and React then reports as a
             hydration mismatch. */}
-        <Logo />
+        <Logo tagline />
         <nav className="home-nav-links" aria-label="Main navigation">
           {siteLinks.map(([label, href]) => (
             <Link

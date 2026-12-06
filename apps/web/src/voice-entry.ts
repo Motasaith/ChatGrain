@@ -12,6 +12,8 @@ import("./lib/observability/worker-sentry")
       console.log("ChatGrain voice gateway is disabled (VOICE_ENABLED=false)");
       return;
     }
+    const { startLlmSettingsSync } = await import("./lib/llm/platform-settings");
+    startLlmSettingsSync();
     const stop = startVoiceGateway();
     const shutdown = () => {
       void stop().finally(() => process.exit(0));
