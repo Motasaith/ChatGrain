@@ -190,6 +190,7 @@ export async function WorkspaceDetail({ id, canChangeRoles }: { id: string; canC
         <span className="admin-row-actions">
           <AdminWorkspaceActions
             minRefreshHours={workspace.minRefreshHours}
+            plan={workspace.plan}
             name={workspace.name}
             pageLimit={workspace.pageLimit}
             suspended={Boolean(workspace.suspendedAt)}

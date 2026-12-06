@@ -9,6 +9,7 @@ import { removeAttachment } from "@/lib/chat/attachment-storage";
 import { db } from "@/lib/db/client";
 import {
   conversations,
+  feedback,
   messageAttachments,
   messages,
   tickets,
@@ -48,7 +49,7 @@ export async function GET(request: Request, context: RouteContext) {
       conversationId,
       ...credentials,
     });
-    const [history, attachments, ticket] = await Promise.all([
+    const [history, attachments, ticket, ratings] = await Promise.all([
       db
         .select()
         .from(messages)
@@ -76,7 +77,17 @@ export async function GET(request: Request, context: RouteContext) {
         .from(tickets)
         .where(eq(tickets.conversationId, conversationId))
         .limit(1),
+      // Returned with the thread so a reopened chat shows the thumbs the
+      // visitor already chose, instead of looking as if nothing was saved.
+      db
+        .select({ messageId: feedback.messageId, rating: feedback.rating })
+        .from(feedback)
+        .innerJoin(messages, eq(messages.id, feedback.messageId))
+        .where(eq(messages.conversationId, conversationId)),
     ]);
+    const ratingByMessage = new Map(
+      ratings.map((entry) => [entry.messageId, entry.rating]),
+    );
     const attachmentsByMessage = new Map<
       string,
       typeof attachments
@@ -100,6 +111,7 @@ export async function GET(request: Request, context: RouteContext) {
           messages: history.map((message) => ({
             ...message,
             attachments: attachmentsByMessage.get(message.id) ?? [],
+            rating: ratingByMessage.get(message.id) ?? null,
           })),
         },
         requestId,

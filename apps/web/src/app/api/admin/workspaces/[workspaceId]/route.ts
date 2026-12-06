@@ -27,6 +27,8 @@ const schema = z.object({
   pageLimit: z.number().int().min(1).max(1_000_000).nullable().optional(),
   /** Null lifts the floor and lets each source keep its own cadence. */
   minRefreshHours: z.number().int().min(1).max(8_760).nullable().optional(),
+  /** The paid plan. A running trial still gives Scale until it ends. */
+  plan: z.enum(["free", "starter", "growth", "scale"]).optional(),
 });
 
 export async function PATCH(request: Request, context: Context) {
@@ -51,6 +53,7 @@ export async function PATCH(request: Request, context: Context) {
       changes.suspendedReason = input.suspended ? (input.reason ?? null) : null;
     }
     if (input.pageLimit !== undefined) changes.pageLimit = input.pageLimit;
+    if (input.plan !== undefined) changes.plan = input.plan;
     if (input.minRefreshHours !== undefined) {
       changes.minRefreshHours = input.minRefreshHours;
     }
@@ -98,6 +101,18 @@ export async function PATCH(request: Request, context: Context) {
           ? `Administrator suspended ${workspace.name}${stopped ? `, stopping ${stopped} running crawl(s)` : ""}`
           : `Administrator lifted the suspension on ${workspace.name}`,
         metadata: { reason: input.reason ?? null, stoppedJobs: stopped },
+        requestId,
+      });
+    }
+    if (input.plan !== undefined && input.plan !== workspace.plan) {
+      await recordAudit({
+        workspaceId,
+        actorEmail: identity.email,
+        action: "admin.workspace_plan",
+        targetType: "workspace",
+        targetId: workspaceId,
+        message: `Administrator moved ${workspace.name} from ${workspace.plan} to ${input.plan}`,
+        metadata: { from: workspace.plan, to: input.plan },
         requestId,
       });
     }

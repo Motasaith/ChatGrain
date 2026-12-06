@@ -1,11 +1,12 @@
 import { BarChart3, Bot, CircleHelp, MessageCircleMore, ShieldCheck, ThumbsUp, Timer, UsersRound } from "lucide-react";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import Link from "next/link";
 import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { unansweredQuestions } from "@/lib/analytics/unanswered";
 import { PinGapButton } from "@/components/app/pin-gap-button";
 import { db } from "@/lib/db/client";
 import { agents, conversations, feedback, messages } from "@/lib/db/schema";
+import { NON_VISITOR_CHANNELS } from "@/lib/chat/sandbox";
 
 export default async function AnalyticsPage() {
   const workspace = await getWorkspaceContext();
@@ -18,7 +19,13 @@ export default async function AnalyticsPage() {
       averageLatency: sql<number>`coalesce(avg(${messages.latencyMs}) filter (where ${messages.role} = 'assistant'), 0)::int`,
     })
     .from(agents)
-    .leftJoin(conversations, eq(conversations.agentId, agents.id))
+    .leftJoin(
+      conversations,
+      and(
+        eq(conversations.agentId, agents.id),
+        notInArray(conversations.channel, NON_VISITOR_CHANNELS),
+      ),
+    )
     .leftJoin(messages, eq(messages.conversationId, conversations.id))
     .where(eq(agents.workspaceId, workspace.workspaceId));
   const [ratings] = await db
@@ -30,7 +37,12 @@ export default async function AnalyticsPage() {
     .innerJoin(messages, eq(messages.id, feedback.messageId))
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
     .innerJoin(agents, eq(agents.id, conversations.agentId))
-    .where(eq(agents.workspaceId, workspace.workspaceId));
+    .where(
+      and(
+        eq(agents.workspaceId, workspace.workspaceId),
+        notInArray(conversations.channel, NON_VISITOR_CHANNELS),
+      ),
+    );
   const series = await db.execute<{
     day: string;
     value: number;
@@ -40,8 +52,16 @@ export default async function AnalyticsPage() {
     )
     select to_char(days.day, 'Mon DD') as day, count(c.id)::int as value
     from days
-    left join ${conversations} c on c.created_at::date = days.day
-    left join ${agents} a on a.id = c.agent_id and a.workspace_id = ${workspace.workspaceId}
+    -- The workspace filter has to sit inside the join. It used to be on a
+    -- second LEFT JOIN, which removes nothing, so every customer's chart
+    -- counted every workspace's conversations on the platform.
+    left join (
+      select c.id, c.created_at
+      from ${conversations} c
+      join ${agents} a on a.id = c.agent_id
+      where a.workspace_id = ${workspace.workspaceId}
+        and c.channel not in (${sql.join(NON_VISITOR_CHANNELS.map((channel) => sql`${channel}`), sql`, `)})
+    ) c on c.created_at::date = days.day
     group by days.day order by days.day
   `);
   const max = Math.max(1, ...series.map((row) => Number(row.value)));

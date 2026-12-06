@@ -1,3 +1,5 @@
+import { notFound } from "next/navigation";
+import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { Braces, CheckCircle2, Database, HardDrive, Plug, Radio, TriangleAlert } from "lucide-react";
 
 const integrations = [
@@ -8,7 +10,11 @@ const integrations = [
   { name: "Clerk", detail: "Hosted authentication with per-user ChatGrain workspaces and protected administration.", status: process.env.AUTH_PROVIDER === "clerk" ? "configured" : "development", icon: Radio },
 ] as const;
 
-export default function IntegrationsPage() {
+export default async function IntegrationsPage() {
+  // Platform internals. The sidebar only shows this to administrators; this
+  // stops a customer who has the URL.
+  const context = await getWorkspaceContext();
+  if (!context.isAdmin) notFound();
   return (
     <>
       <div className="page-heading"><div><span className="page-eyebrow">Integrations</span><h1>Runtime and services</h1><p>Keep retrieval local and connect cloud generation where it improves the answer.</p></div></div>

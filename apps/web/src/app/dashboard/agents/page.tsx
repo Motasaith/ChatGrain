@@ -68,7 +68,7 @@ export default async function AgentsPage() {
           <p>Train, test, customize, and deploy each agent independently.</p>
         </div>
         <Link className="app-primary-button" href="/dashboard/agents/new">
-          <Plus size={16} /> New agent
+          <Plus size={16} /> <span className="button-label">New agent</span>
         </Link>
       </div>
 
@@ -110,9 +110,10 @@ export default async function AgentsPage() {
               <h2>{agent.name}</h2>
               <p>{agent.description || "Grounded support agent"}</p>
               <div className="agent-card-metrics">
-                <span><Globe2 size={13} />{
-                  sourceCounts.find((row) => row.agentId === agent.id)?.value ?? 0
-                } sources</span>
+                <span><Globe2 size={13} />{plural(
+                  Number(sourceCounts.find((row) => row.agentId === agent.id)?.value ?? 0),
+                  "source",
+                )}</span>
                 <span><MessageCircleMore size={13} />{
                   conversationCounts.find((row) => row.agentId === agent.id)?.value ?? 0
                 } chats</span>
@@ -141,4 +142,8 @@ export default async function AgentsPage() {
       )}
     </>
   );
+}
+
+function plural(count: number, word: string) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
 }

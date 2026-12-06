@@ -2,7 +2,8 @@ import "server-only";
 
 import { desc, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { agents, operatorPresence } from "@/lib/db/schema";
+import { agents, operatorPresence, workspaces } from "@/lib/db/schema";
+import { showBrandingFor } from "@/lib/billing/plan";
 import { AppError } from "@/lib/http/errors";
 import { resolveAvailability } from "@/lib/support/availability";
 import {
@@ -35,8 +36,11 @@ export async function publicAgentData(request: Request, agentId: string) {
       showCitations: agents.showCitations,
       showBranding: agents.showBranding,
       allowedDomains: agents.allowedDomains,
+      workspacePlan: workspaces.plan,
+      trialEndsAt: workspaces.trialEndsAt,
     })
     .from(agents)
+    .innerJoin(workspaces, eq(workspaces.id, agents.workspaceId))
     .where(eq(agents.id, agentId))
     .limit(1);
   if (!agent || agent.status === "paused") {
@@ -81,8 +85,16 @@ export async function publicAgentData(request: Request, agentId: string) {
   });
   // workspaceId and the raw schedule are internal; only the resolved
   // availability belongs in a payload any website can read.
-  const publicAgent = { ...agent } as Partial<typeof agent>;
+  const publicAgent = {
+    ...agent,
+    showBranding: showBrandingFor(agent.showBranding, {
+      plan: agent.workspacePlan,
+      trialEndsAt: agent.trialEndsAt,
+    }),
+  } as Partial<typeof agent>;
   delete publicAgent.workspaceId;
   delete publicAgent.businessHours;
+  delete publicAgent.workspacePlan;
+  delete publicAgent.trialEndsAt;
   return { ...publicAgent, embedToken, availability };
 }

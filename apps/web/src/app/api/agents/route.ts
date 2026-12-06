@@ -1,3 +1,4 @@
+import { workspaceUsage } from "@/lib/billing/usage";
 import { desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -5,7 +6,7 @@ import { defaultAgentSystemPrompt } from "@/lib/agents/default-prompt";
 import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { db } from "@/lib/db/client";
 import { agents, crawlJobs, sources } from "@/lib/db/schema";
-import { errorResponse, readJson } from "@/lib/http/errors";
+import { AppError, errorResponse, readJson } from "@/lib/http/errors";
 import { defaultLlmModel } from "@/lib/llm/client";
 import { recordAudit } from "@/lib/observability/audit";
 import { validatePublicUrl } from "@/lib/security/public-url";
@@ -39,6 +40,18 @@ export async function POST(request: Request) {
   try {
     const input = createAgentSchema.parse(await readJson(request));
     const context = await getWorkspaceContext();
+    // Over the plan's chatbot count, existing chatbots keep working and only
+    // a new one is refused. Administrators are not limited.
+    if (!context.isAdmin) {
+      const usage = await workspaceUsage(context.workspaceId);
+      if (usage.chatbots.reached) {
+        throw new AppError(
+          "PLAN_LIMIT_CHATBOTS",
+          `Your ${usage.plan.name} plan includes ${usage.chatbots.limit} chatbot${usage.chatbots.limit === 1 ? "" : "s"}. Upgrade your plan or delete one to add another.`,
+          403,
+        );
+      }
+    }
     const pageLimit = enforceCrawlPageLimit(
       input.pageLimit,
       context.isAdmin,

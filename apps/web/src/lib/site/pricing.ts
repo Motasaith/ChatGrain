@@ -104,7 +104,7 @@ export const addOns: AddOn[] = [
   { name: "1,000 additional AI replies", detail: "Added to the month you buy them in. No rollover.", price: "$12 / month" },
   { name: "1,000 extra content units", detail: "Within crawling and processing limits.", price: "$5 / month" },
   { name: "Extra chatbot", detail: "Within your workspace limits.", price: "$8 / month" },
-  { name: "Extra team member", detail: "With role and access control.", price: "$9 / month" },
+  { name: "Extra team member", detail: "Available when team invitations launch.", price: "$9 / month" },
   { name: "Remove \"Powered by ChatGrain\"", detail: "For Starter and Growth. Included in Scale.", price: "$35 / month" },
   { name: "Assisted setup, up to 20,000 content units", detail: "Scope agreed up front.", price: "$99 one-off" },
   { name: "Assisted setup, 20,001 to 50,000 units", detail: "Scope and delivery agreed in advance.", price: "$199 one-off" },

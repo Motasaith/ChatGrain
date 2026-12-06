@@ -1,6 +1,7 @@
 import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { AgentStudio } from "@/components/app/agent-studio";
+import { planAllowsBrandingRemoval } from "@/lib/billing/plan";
 import { publicOrigin } from "@/lib/http/public-origin";
 import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { db } from "@/lib/db/client";
@@ -10,6 +11,7 @@ import {
   documents,
   pinnedAnswers,
   sources,
+  workspaces,
 } from "@/lib/db/schema";
 import { createWidgetToken } from "@/lib/security/widget-token";
 import {
@@ -82,7 +84,19 @@ export default async function AgentPage({
   // Only whether a key exists, never the key itself: nothing decryptable
   // should cross into the browser.
   const { llmApiKeyEncrypted, ...rest } = agent;
-  const studioAgent = { ...rest, hasCustomKey: !!llmApiKeyEncrypted };
+  const studioAgent = {
+    ...rest,
+    hasCustomKey: !!llmApiKeyEncrypted,
+    // Which model and endpoint answer is ours to know, not the customer's.
+    ...(workspace.isAdmin ? {} : { llmBaseUrl: null, modelName: null }),
+  };
+  const [plan] = await db
+    .select({ plan: workspaces.plan, trialEndsAt: workspaces.trialEndsAt })
+    .from(workspaces)
+    .where(eq(workspaces.id, workspace.workspaceId))
+    .limit(1);
+  const canRemoveBranding =
+    workspace.isAdmin || (plan ? planAllowsBrandingRemoval(plan) : false);
   return (
     <AgentStudio
       initialAgent={studioAgent}
@@ -90,6 +104,7 @@ export default async function AgentPage({
       initialPinned={pinned}
       initialSources={sourceList}
       isAdmin={workspace.isAdmin}
+      canRemoveBranding={canRemoveBranding}
       origin={publicOrigin()}
       crawlLimit={crawlPageLimit(workspace.isAdmin)}
       fileLimitLabel={formatByteLimit(

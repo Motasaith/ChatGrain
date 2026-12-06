@@ -73,3 +73,57 @@ describe("asksToBreakCharacter", () => {
     }
   });
 });
+
+describe("smallTalkKind - reactions and questions about the assistant", () => {
+  // These used to reach retrieval and come back as "I couldn't find that",
+  // which reads as a broken bot.
+  it("treats reactions as acknowledgements", () => {
+    for (const text of [
+      "cool",
+      "ok",
+      "okay nice",
+      "haha",
+      "hahaha cool",
+      "lol",
+      "wow great",
+      "acha theek hai",
+      "got it",
+    ]) {
+      expect(smallTalkKind(text), text).toBe("acknowledgement");
+    }
+  });
+
+  it("recognises questions about the assistant itself", () => {
+    for (const text of [
+      "who are you",
+      "who r u?",
+      "are you a bot",
+      "are you a real person",
+      "what can you do",
+      "what can you help me with",
+      "how can you help me",
+      "aap kaun ho",
+    ]) {
+      expect(smallTalkKind(text), text).toBe("about_assistant");
+    }
+  });
+
+  it("keeps greetings and thanks ahead of reactions", () => {
+    expect(smallTalkKind("ok thanks")).toBe("thanks");
+    expect(smallTalkKind("hi")).toBe("greeting");
+  });
+
+  it("leaves answers and real questions to the normal flow", () => {
+    for (const text of [
+      "yes",
+      "no",
+      "sure",
+      "ok what is the price",
+      "cool, do you ship to Lahore?",
+      "who are your competitors",
+      "what can you do about refunds",
+    ]) {
+      expect(smallTalkKind(text), text).toBeNull();
+    }
+  });
+});

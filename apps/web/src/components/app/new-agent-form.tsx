@@ -128,7 +128,7 @@ export function NewAgentForm({
               {/* The cap is deployment configuration, and a crawl that stops
                   early is indistinguishable from a small site unless the
                   ceiling is stated up front. */}
-              This deployment allows up to {crawlLimit.toLocaleString()} pages
+              Your plan allows up to {crawlLimit.toLocaleString()} pages
               per source. A crawl stops as soon as it reaches the limit, so set
               it above your real page count.
               {isAdmin

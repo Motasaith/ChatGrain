@@ -34,7 +34,16 @@ export function BusinessHoursEditor({
 
   return (
     <div className="business-hours">
+      {/* Same markup as every other switch: the shared style hides the real
+          checkbox and draws the switch from the <i>, and this one had no <i>,
+          so it was an invisible control. */}
       <label className="toggle-row">
+        <span>
+          <b>Publish support hours</b>
+          <small>
+            Off means the widget never offers a live person, only a message.
+          </small>
+        </span>
         <input
           checked={enabled}
           onChange={(event) =>
@@ -44,12 +53,7 @@ export function BusinessHoursEditor({
           }
           type="checkbox"
         />
-        <span>
-          <b>Publish support hours</b>
-          <small>
-            Off means the widget never offers a live person, only a message.
-          </small>
-        </span>
+        <i />
       </label>
 
       {enabled ? (

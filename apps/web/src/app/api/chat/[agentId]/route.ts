@@ -10,10 +10,16 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   answerQuestion,
+  replyLimitAnswer,
   referencesConversationImage,
 } from "@/lib/chat/answer";
 import { readAttachment } from "@/lib/chat/attachment-storage";
-import { SANDBOX_CHANNEL } from "@/lib/chat/sandbox";
+import {
+  NON_VISITOR_CHANNELS,
+  PLAYGROUND_CHANNEL,
+  SANDBOX_CHANNEL,
+} from "@/lib/chat/sandbox";
+import { replyAllowanceExhausted } from "@/lib/billing/usage";
 import { readImpersonation } from "@/lib/auth/impersonation";
 import { db } from "@/lib/db/client";
 import {
@@ -63,15 +69,26 @@ export async function POST(request: Request, context: RouteContext) {
     if (!agent || agent.status === "paused") {
       throw new AppError("AGENT_NOT_AVAILABLE", "Agent is not available.", 404);
     }
+    // The dashboard playground signs its requests with a token for the
+    // reserved "__dashboard__" host. Read whenever present, not only when the
+    // agent has a domain list, so the owner's own test chats can be kept out
+    // of the visitor numbers.
+    const presented = input.embedToken
+      ? await verifyWidgetToken(input.embedToken, agent.id).catch((error) => {
+          if (agent.allowedDomains.length) throw error;
+          return null;
+        })
+      : null;
+    const fromPlayground = presented?.host === "__dashboard__";
     if (agent.allowedDomains.length) {
-      if (!input.embedToken) {
+      if (!input.embedToken || !presented) {
         throw new AppError(
           "WIDGET_TOKEN_REQUIRED",
           "This agent requires an authorized widget session.",
           403,
         );
       }
-      const token = await verifyWidgetToken(input.embedToken, agent.id);
+      const token = presented;
       if (
         token.host !== "__dashboard__" &&
         !domainAllowed(token.host, agent.allowedDomains)
@@ -129,7 +146,11 @@ export async function POST(request: Request, context: RouteContext) {
           sessionId: input.sessionId,
           externalUserId: input.externalUserId,
           metadata: input.metadata ?? {},
-          ...(sandboxed ? { channel: SANDBOX_CHANNEL } : {}),
+          ...(sandboxed
+            ? { channel: SANDBOX_CHANNEL }
+            : fromPlayground
+              ? { channel: PLAYGROUND_CHANNEL }
+              : {}),
         })
         .returning();
     }
@@ -299,13 +320,19 @@ export async function POST(request: Request, context: RouteContext) {
         );
       }
     }
-    const result = await answerQuestion(
-      agent,
-      input.message,
-      history,
-      images,
-      visualSearchText,
-    );
+    // The owner testing in the dashboard is never counted or cut off; a
+    // visitor past the monthly allowance gets the contact form instead.
+    const visitor = !NON_VISITOR_CHANNELS.includes(conversation.channel);
+    const result =
+      visitor && (await replyAllowanceExhausted(agent.workspaceId))
+        ? await replyLimitAnswer(agent)
+        : await answerQuestion(
+            agent,
+            input.message,
+            history,
+            images,
+            visualSearchText,
+          );
     const latencyMs = Math.round(performance.now() - startedAt);
     const [assistantMessage] = await db
       .insert(messages)
@@ -320,6 +347,7 @@ export async function POST(request: Request, context: RouteContext) {
         action: "action" in result ? (result.action ?? null) : null,
         followUps: "followUps" in result ? (result.followUps ?? []) : [],
         grounded: result.grounded,
+        billable: visitor && result.billable !== false,
         latencyMs,
       })
       .returning();

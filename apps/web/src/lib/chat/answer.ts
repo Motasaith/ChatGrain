@@ -14,6 +14,7 @@ import {
   generateGroundedAnswer,
   rewriteSearchQuery,
   writeDecline,
+  writeSmallTalkReply,
   streamGroundedAnswer,
 } from "@/lib/llm/client";
 import { suggestFollowUps } from "@/lib/chat/follow-ups";
@@ -277,6 +278,31 @@ const SOCIAL_FILLER = new Set([
 ]);
 
 /**
+ * Reactions a person sends mid-chat: "cool", "ok", "haha", "acha theek hai".
+ *
+ * These used to be filler only, so a message made of nothing else fell through
+ * to retrieval and got "I couldn't find that in the website content", which
+ * reads as a broken bot. A message whose words are all social and include one
+ * of these is an acknowledgement and gets a short natural reply instead.
+ * "yes", "no" and "sure" are deliberately absent: those usually answer a
+ * question the assistant asked, and belong to the normal flow.
+ */
+const REACTION_WORDS = new Set([
+  "ok", "okay", "okk", "k", "kk", "cool", "nice", "great", "wow", "awesome",
+  "perfect", "alright", "gotcha", "got", "understood", "hmm", "hmmm", "oh",
+  "ohh", "ooh", "lol", "amazing", "interesting", "fine", "acha", "achha",
+  "accha", "theek", "thik", "wah", "zabardast", "done", "noted",
+]);
+
+/** "who are you", "are you a bot", "what can you do", "aap kaun ho". */
+const ABOUT_ASSISTANT =
+  /^(?:(?:hi|hey|hello|ok|okay|so|and|btw)\s+)*(?:who\s+(?:are|r)\s+(?:you|u)|what\s+(?:are|r)\s+(?:you|u)|are\s+(?:you|u)\s+(?:a\s+|an\s+)?(?:bot|robot|human|real|person|ai|chatbot|machine)(?:\s+person)?|what\s+(?:can|do)\s+(?:you|u)\s+(?:do|help(?:\s+(?:me\s+)?with)?)|how\s+can\s+(?:you|u)\s+help(?:\s+me)?|what\s+is\s+your\s+name|whats\s+your\s+name|your\s+name|aap\s+kaun\s+(?:ho|hain)|tum\s+kaun\s+ho)(?:\s+(?:exactly|here|then|again))?$/;
+
+function isLaughter(word: string) {
+  return /^(?:ha){2,}h?$|^(?:he){2,}$|^l+o+l+$|^(?:hehe|hihi)+$/.test(word);
+}
+
+/**
  * Words close enough to a greeting to be mistaken for one, that are not.
  *
  * Every one of these is within a single edit of a social word and is a plausible
@@ -349,7 +375,12 @@ function fuzzySocialKind(word: string): SmallTalkKind | "filler" | null {
   return null;
 }
 
-export type SmallTalkKind = "greeting" | "thanks" | "farewell";
+export type SmallTalkKind =
+  | "greeting"
+  | "thanks"
+  | "farewell"
+  | "acknowledgement"
+  | "about_assistant";
 
 /**
  * Recognises a message that is only social, so it can be answered directly.
@@ -370,9 +401,15 @@ export function smallTalkKind(question: string): SmallTalkKind | null {
       .match(/[\p{L}\p{N}]+/gu) ?? [];
   if (!words.length) return "greeting";
   if (words.length > 8) return null;
+  if (ABOUT_ASSISTANT.test(words.join(" "))) return "about_assistant";
 
   let kind: SmallTalkKind | null = null;
+  let reacted = false;
   for (const word of words) {
+    if (REACTION_WORDS.has(word) || isLaughter(word)) {
+      reacted = true;
+      continue;
+    }
     // Later words win, so "hi, thanks" closes rather than opens.
     if (GREETING_WORDS.has(word)) kind = kind === null ? "greeting" : kind;
     else if (THANKS_WORDS.has(word)) kind = "thanks";
@@ -388,7 +425,7 @@ export function smallTalkKind(question: string): SmallTalkKind | null {
       else if (fuzzy === "farewell") kind = "farewell";
     }
   }
-  return kind;
+  return kind ?? (reacted ? "acknowledgement" : null);
 }
 
 /**
@@ -444,6 +481,7 @@ export function asksToBreakCharacter(question: string) {
 function characterDeclineAnswer(agent: Agent): AnswerResult {
   return {
     answer: `I can't share or change how I have been set up, but I am happy to help with anything about ${agent.name}. What would you like to know?`,
+    billable: false,
     grounded: true,
     confidence: 1,
     citations: [],
@@ -453,16 +491,74 @@ function characterDeclineAnswer(agent: Agent): AnswerResult {
   };
 }
 
-function smallTalkAnswer(
+/**
+ * True when the assistant's last turn asked the visitor something.
+ *
+ * "ok" after "Would you like the pricing link?" is a yes to that offer, not a
+ * reaction, so it has to reach the normal flow, which reads the history.
+ */
+function lastTurnAskedSomething(history: AnswerHistoryMessage[]) {
+  const last = [...history].reverse().find((entry) => entry.role === "assistant");
+  // The offer is usually the closing line, after any links or citations.
+  return Boolean(last && last.content.trim().slice(-200).includes("?"));
+}
+
+/** What the assistant can say it helps with, from the operator's own setup. */
+function assistantTopics(agent: Agent) {
+  return [agent.description, ...agent.suggestedQuestions]
+    .map((topic) => topic?.trim())
+    .filter((topic): topic is string => Boolean(topic));
+}
+
+function fixedSocialReply(agent: Agent, kind: SmallTalkKind | "chat") {
+  if (kind === "greeting") return agent.welcomeMessage;
+  if (kind === "thanks") {
+    return "Happy to help. Is there anything else you would like to know?";
+  }
+  if (kind === "farewell") {
+    return "Thanks for stopping by. Come back any time you need a hand.";
+  }
+  if (kind === "about_assistant") {
+    return `I'm ${agent.name}, the assistant on this website. Ask me anything about what it offers and I'll point you to the right place.`;
+  }
+  return "Glad to hear it. Anything else I can help you with?";
+}
+
+/**
+ * Replies to social messages.
+ *
+ * Greetings, thanks and goodbyes keep their fixed replies: they are frequent,
+ * the template fits, and they cost nothing. Reactions, questions about the
+ * assistant, and anything the classifier marked SMALL_TALK get a short reply
+ * written by the model, so "cool" is met like a person would meet it. If the
+ * model is slow or down, the fixed reply goes out instead.
+ */
+async function smallTalkAnswer(
   agent: Agent,
-  kind: SmallTalkKind,
-): AnswerResult {
-  const answer =
-    kind === "greeting"
-      ? agent.welcomeMessage
-      : kind === "thanks"
-        ? "Happy to help. Is there anything else you would like to know?"
-        : "Thanks for stopping by. Come back any time you need a hand.";
+  kind: SmallTalkKind | "chat",
+  question = "",
+  history: AnswerHistoryMessage[] = [],
+  { voice = false }: { voice?: boolean } = {},
+): Promise<AnswerResult> {
+  let answer = fixedSocialReply(agent, kind);
+  if (kind === "acknowledgement" || kind === "about_assistant" || kind === "chat") {
+    const written = await writeSmallTalkReply({
+      message: question,
+      history: afterLastHandoff(history).map(({ role, content }) => ({
+        role,
+        content,
+      })),
+      agentName: agent.name,
+      topics: assistantTopics(agent),
+      timeoutMs: voice ? 5_000 : 8_000,
+      providers: providersForAgent({
+        llmBaseUrl: agent.llmBaseUrl,
+        llmApiKey: decryptSecret(agent.llmApiKeyEncrypted),
+        modelName: agent.modelName,
+      }),
+    });
+    if (written) answer = written;
+  }
   return {
     answer,
     // Nothing was retrieved, but nothing was missed either: this is a complete
@@ -472,18 +568,26 @@ function smallTalkAnswer(
     confidence: 1,
     citations: [],
     followUps:
-      kind === "greeting" && agent.suggestedQuestions.length
+      (kind === "greeting" || kind === "about_assistant") &&
+      agent.suggestedQuestions.length
         ? agent.suggestedQuestions.slice(0, 4)
         : undefined,
+    // Pricing promises greetings are not AI replies; small talk is the same
+    // kind of message.
+    billable: false,
   };
 }
 
-async function shouldOfferHumanHandoff(
+/**
+ * One model call that sorts the message: a request for a person, small talk,
+ * or a question for the knowledge base.
+ */
+async function conversationIntent(
   agent: Agent,
   question: string,
   history: AnswerHistoryMessage[],
 ) {
-  if (asksForHumanSupport(question)) return true;
+  if (asksForHumanSupport(question)) return "human_handoff" as const;
   const intent = await classifyConversationIntent({
     // Everything up to and including the last handoff is dropped, exactly as
     // `conversationQuestion` does it. A handoff turn left in the window reads
@@ -501,7 +605,7 @@ async function shouldOfferHumanHandoff(
       modelName: agent.modelName,
     }),
   });
-  return intent === "human_handoff";
+  return intent;
 }
 
 function contactPageScore(hit: RetrievalHit) {
@@ -602,6 +706,22 @@ async function humanSupportAnswer(agent: Agent) {
           }]
         : [],
     action: handoffAction,
+    billable: false,
+  };
+}
+
+/**
+ * The reply once a workspace has used its monthly AI replies.
+ *
+ * The pricing promise is that nobody meets a dead widget: the visitor gets the
+ * contact form, the team gets the lead, and nothing is charged for going over.
+ */
+export async function replyLimitAnswer(agent: Agent): Promise<AnswerResult> {
+  const handoff = await humanSupportAnswer(agent);
+  return {
+    ...handoff,
+    answer: `I can't answer new questions here right now, but the team can. ${handoff.answer}`,
+    billable: false,
   };
 }
 
@@ -1350,7 +1470,12 @@ export async function answerQuestion(
   // Before the handoff check, which would otherwise spend a round-trip
   // classifying "hi", and before retrieval, which has nothing to find in it.
   const social = images.length ? null : smallTalkKind(question);
-  if (social) return smallTalkAnswer(agent, social);
+  if (
+    social &&
+    !(social === "acknowledgement" && lastTurnAskedSomething(history))
+  ) {
+    return smallTalkAnswer(agent, social, question, history);
+  }
 
   // Before retrieval, which has nothing to find in an instruction-extraction
   // attempt, and before the handoff check, which would offer to fetch a person.
@@ -1358,14 +1483,19 @@ export async function answerQuestion(
     return characterDeclineAnswer(agent);
   }
 
-  if (await shouldOfferHumanHandoff(agent, question, history)) {
+  const intent = await conversationIntent(agent, question, history);
+  if (intent === "human_handoff") {
     return humanSupportAnswer(agent);
+  }
+  if (intent === "small_talk" && !images.length) {
+    return smallTalkAnswer(agent, "chat", question, history);
   }
 
   const pinned = await findPinnedAnswer(agent.id, question);
   if (pinned) {
     return {
       answer: pinned.answer,
+      billable: false,
       grounded: true,
       confidence: 1,
       citations: agent.showCitations
@@ -1597,6 +1727,11 @@ export type AnswerResult = {
   action?: ChatUiAction;
   /** Tappable next questions, all answerable from the current index. */
   followUps?: string[];
+  /**
+   * False when the reply does not use the monthly AI reply allowance:
+   * greetings and small talk, pinned answers, handoffs. Anything else counts.
+   */
+  billable?: boolean;
 };
 
 export type AnswerStreamEvent =
@@ -1621,20 +1756,32 @@ export async function* answerQuestionStream(
 ): AsyncGenerator<AnswerStreamEvent> {
   const nonStreaming = async (): Promise<AnswerResult | null> => {
     const social = smallTalkKind(question);
-    if (social) return smallTalkAnswer(agent, social);
+    if (
+      social &&
+      !(social === "acknowledgement" && lastTurnAskedSomething(history))
+    ) {
+      return smallTalkAnswer(agent, social, question, history, { voice });
+    }
     // On a call, the extra model round trip that classifies intent costs about
     // a second of silence before every answer. An explicit request for a
-    // person is still caught by the phrase check.
-    const wantsHuman = voice
+    // person is still caught by the phrase check, and reactions and "who are
+    // you" by the word check above.
+    const intent = voice
       ? asksForHumanSupport(question)
-      : await shouldOfferHumanHandoff(agent, question, history);
-    if (wantsHuman) {
+        ? ("human_handoff" as const)
+        : ("knowledge" as const)
+      : await conversationIntent(agent, question, history);
+    if (intent === "human_handoff") {
       return humanSupportAnswer(agent);
+    }
+    if (intent === "small_talk") {
+      return smallTalkAnswer(agent, "chat", question, history);
     }
     const pinned = await findPinnedAnswer(agent.id, question);
     if (pinned) {
       return {
         answer: pinned.answer,
+        billable: false,
         grounded: true,
         confidence: 1,
         citations: agent.showCitations

@@ -28,6 +28,7 @@ import type { ChatUiAction } from "@/lib/chat/answer";
 import { useAskDialog } from "@/components/app/ask-dialog";
 import { PoweredBy } from "@/components/chat/powered-by";
 import { VoiceCallOverlay, type CallTurn } from "@/components/chat/voice-call";
+import { MarkdownMessage } from "@/components/chat/markdown";
 import {
   VoiceNotePlayer,
   VoiceNoteRecorder,
@@ -53,6 +54,8 @@ type ChatMessage = {
   attachments?: ChatAttachment[];
   /** Next-question chips; only rendered under the newest assistant turn. */
   followUps?: string[];
+  /** The visitor's thumbs, once given. */
+  rating?: 1 | -1 | null;
 };
 
 type ChatAttachment = {
@@ -87,14 +90,6 @@ type ConversationSummary = {
  */
 const AUTO_SCROLL_THRESHOLD_PX = 120;
 
-function safeHttpUrl(value: string) {
-  try {
-    const url = new URL(value);
-    return ["http:", "https:"].includes(url.protocol) ? url.href : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * A voice note carries its transcript as the message body so the agent can
@@ -123,121 +118,6 @@ function uniqueCitations<T extends { chunkId: string }>(citations: T[]) {
     seen.add(citation.chunkId);
     return true;
   });
-}
-
-function InlineMarkdown({ content }: { content: string }) {
-  const pattern =
-    /\[([^\]\n]{1,240})\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<]+)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|`([^`\n]+)`|\*([^*\n]+)\*/gi;
-  const output: React.ReactNode[] = [];
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(content))) {
-    if (match.index > cursor) {
-      output.push(content.slice(cursor, match.index));
-    }
-    const rawUrl = match[2] || match[3] || "";
-    const trailing =
-      match[3]?.match(/[.,!?;:]+$/)?.[0] ?? "";
-    const linkValue = trailing
-      ? rawUrl.slice(0, -trailing.length)
-      : rawUrl;
-    const href = rawUrl ? safeHttpUrl(linkValue) : null;
-    if (href) {
-      output.push(
-        <a
-          href={href}
-          key={`${match.index}-${href}`}
-          rel="noopener noreferrer"
-          target="_blank"
-        >
-          {match[1] || linkValue}
-          <ExternalLink aria-hidden="true" size={10} />
-        </a>,
-      );
-      if (trailing) output.push(trailing);
-    } else if (match[4] || match[5]) {
-      output.push(
-        <strong key={`strong-${match.index}`}>
-          {match[4] || match[5]}
-        </strong>,
-      );
-    } else if (match[6]) {
-      output.push(<code key={`code-${match.index}`}>{match[6]}</code>);
-    } else if (match[7]) {
-      output.push(<em key={`em-${match.index}`}>{match[7]}</em>);
-    } else {
-      output.push(match[0]);
-    }
-    cursor = pattern.lastIndex;
-  }
-  if (cursor < content.length) output.push(content.slice(cursor));
-  return output;
-}
-
-function MarkdownMessage({ content }: { content: string }) {
-  const lines = content.replace(/\r\n?/g, "\n").split("\n");
-  const blocks: React.ReactNode[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index];
-    if (!line.trim()) {
-      index += 1;
-      continue;
-    }
-    const unordered = line.match(/^\s*[-*]\s+(.+)$/);
-    const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
-    if (unordered || ordered) {
-      const items: string[] = [];
-      const orderedList = Boolean(ordered);
-      while (index < lines.length) {
-        const match = orderedList
-          ? lines[index].match(/^\s*\d+[.)]\s+(.+)$/)
-          : lines[index].match(/^\s*[-*]\s+(.+)$/);
-        if (!match) break;
-        items.push(match[1]);
-        index += 1;
-      }
-      const children = items.map((item, itemIndex) => (
-        <li key={itemIndex}><InlineMarkdown content={item} /></li>
-      ));
-      blocks.push(
-        orderedList
-          ? <ol key={`ol-${index}`}>{children}</ol>
-          : <ul key={`ul-${index}`}>{children}</ul>,
-      );
-      continue;
-    }
-    const heading = line.match(/^#{1,3}\s+(.+)$/);
-    if (heading) {
-      blocks.push(
-        <strong className="chat-markdown-heading" key={`h-${index}`}>
-          <InlineMarkdown content={heading[1]} />
-        </strong>,
-      );
-      index += 1;
-      continue;
-    }
-    const paragraph: string[] = [];
-    while (
-      index < lines.length &&
-      lines[index].trim() &&
-      !/^\s*(?:[-*]\s+|\d+[.)]\s+|#{1,3}\s+)/.test(lines[index])
-    ) {
-      paragraph.push(lines[index]);
-      index += 1;
-    }
-    blocks.push(
-      <p key={`p-${index}`}>
-        {paragraph.map((item, lineIndex) => (
-          <span key={lineIndex}>
-            {lineIndex > 0 ? <br /> : null}
-            <InlineMarkdown content={item} />
-          </span>
-        ))}
-      </p>,
-    );
-  }
-  return blocks;
 }
 
 function LeadCapture({
@@ -517,6 +397,12 @@ export function ChatPanel({
   const [recording, setRecording] = useState(false);
   const [callOptions, setCallOptions] = useState<StartCallOptions>();
   const [notice, setNotice] = useState("");
+  /** The "what was missing?" box shown after a thumbs down. */
+  const [feedbackNote, setFeedbackNote] = useState<{
+    messageId: string;
+    text: string;
+    sent: boolean;
+  } | null>(null);
   const [embeddedActive, setEmbeddedActive] = useState(!embedded);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -1141,12 +1027,57 @@ export function ChatPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [askNonce]);
 
+  /**
+   * Records a thumbs up or down.
+   *
+   * This used to post and show nothing: no selected state, no thanks, no
+   * error, and a reopened chat forgot the choice. To a visitor the buttons
+   * looked fake. The choice now shows at once, rolls back if saving fails,
+   * and a thumbs down offers a short "what was missing?" note, which is what
+   * the owner actually needs in order to fix the answer.
+   */
   async function rate(messageId: string, rating: 1 | -1) {
-    await fetch("/api/feedback", {
+    const previous = messages.find((item) => item.id === messageId)?.rating ?? null;
+    if (previous === rating) return;
+    setMessages((current) =>
+      current.map((item) => (item.id === messageId ? { ...item, rating } : item)),
+    );
+    setFeedbackNote(rating === -1 ? { messageId, text: "", sent: false } : null);
+    try {
+      const response = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ messageId, rating }),
+      });
+      if (!response.ok) throw new Error("Feedback was not saved.");
+    } catch {
+      setMessages((current) =>
+        current.map((item) =>
+          item.id === messageId ? { ...item, rating: previous } : item,
+        ),
+      );
+      setFeedbackNote(null);
+      setError("Your feedback could not be saved. Please try again.");
+    }
+  }
+
+  async function sendFeedbackNote() {
+    if (!feedbackNote?.text.trim()) return;
+    const note = feedbackNote;
+    setFeedbackNote({ ...note, sent: true });
+    const response = await fetch("/api/feedback", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messageId, rating }),
-    });
+      body: JSON.stringify({
+        messageId: note.messageId,
+        rating: -1,
+        comment: note.text.trim(),
+      }),
+    }).catch(() => null);
+    if (!response?.ok) {
+      setFeedbackNote({ ...note, sent: false });
+      setError("Your note could not be sent. Please try again.");
+    }
   }
 
   function startNewConversation() {
@@ -1670,11 +1601,37 @@ export function ChatPanel({
                   />
                 ) : null}
                 {collectFeedback && message.role === "assistant" && message.id !== "welcome" ? (
-                  <div className="chat-rating">
-                    <span>Helpful?</span>
-                    <button aria-label="Helpful" onClick={() => rate(message.id, 1)} title="This answer helped" type="button"><ThumbsUp size={11} /></button>
-                    <button aria-label="Not helpful" onClick={() => rate(message.id, -1)} title="This answer did not help" type="button"><ThumbsDown size={11} /></button>
-                  </div>
+                  <>
+                    <div className="chat-rating">
+                      <span>{message.rating ? "Thanks for your feedback" : "Helpful?"}</span>
+                      <button aria-label="Helpful" aria-pressed={message.rating === 1} className={message.rating === 1 ? "is-selected" : undefined} onClick={() => rate(message.id, 1)} title="This answer helped" type="button"><ThumbsUp size={11} /></button>
+                      <button aria-label="Not helpful" aria-pressed={message.rating === -1} className={message.rating === -1 ? "is-selected is-negative" : undefined} onClick={() => rate(message.id, -1)} title="This answer did not help" type="button"><ThumbsDown size={11} /></button>
+                    </div>
+                    {feedbackNote?.messageId === message.id ? (
+                      feedbackNote.sent ? (
+                        <p className="chat-feedback-sent">Thanks, the team will see your note.</p>
+                      ) : (
+                        <form
+                          className="chat-feedback-note"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void sendFeedbackNote();
+                          }}
+                        >
+                          <input
+                            aria-label="What was missing from this answer?"
+                            maxLength={1000}
+                            onChange={(event) =>
+                              setFeedbackNote({ ...feedbackNote, text: event.target.value })
+                            }
+                            placeholder="What was missing? (optional)"
+                            value={feedbackNote.text}
+                          />
+                          <button disabled={!feedbackNote.text.trim()} type="submit">Send</button>
+                        </form>
+                      )
+                    ) : null}
+                  </>
                 ) : null}
               </div>
             </div>

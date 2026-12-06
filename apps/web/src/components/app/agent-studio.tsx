@@ -173,7 +173,7 @@ const PHASE_LABEL: Record<Job["phase"], string> = {
   discovering: "Finding pages",
   crawling: "Fetching pages",
   parsing: "Reading the file",
-  embedding: "Generating embeddings",
+  embedding: "Learning the content",
   indexing: "Writing the search index",
   done: "Finished",
 };
@@ -192,7 +192,7 @@ const PHASE_DONE_LABEL: Record<Job["phase"], string> = {
   discovering: "Pages found",
   crawling: "Pages fetched",
   parsing: "File read",
-  embedding: "Embeddings generated",
+  embedding: "Content learned",
   indexing: "Search index written",
   done: "Finished",
 };
@@ -226,6 +226,7 @@ export function AgentStudio({
   previewToken,
   initialPinned,
   isAdmin,
+  canRemoveBranding,
   origin,
   crawlLimit,
   fileLimitLabel,
@@ -236,6 +237,8 @@ export function AgentStudio({
   previewToken: string;
   initialPinned: PinnedAnswer[];
   isAdmin: boolean;
+  /** Plan includes hiding "Powered by ChatGrain" (Scale or a trial). */
+  canRemoveBranding: boolean;
   /** This installation's public origin, resolved on the server. */
   origin: string;
   crawlLimit: number;
@@ -491,17 +494,23 @@ export function AgentStudio({
         suggestedQuestions: agent.suggestedQuestions,
         helpCenterEnabled: agent.helpCenterEnabled,
         helpCenterGreeting: agent.helpCenterGreeting,
-        ...(isAdmin ? { showBranding: agent.showBranding } : {}),
+        ...(canRemoveBranding ? { showBranding: agent.showBranding } : {}),
         collectFeedback: agent.collectFeedback,
         followUpSuggestions: agent.followUpSuggestions,
         businessHours: agent.businessHours,
-        llmBaseUrl: agent.llmBaseUrl,
-        ...(apiKeyInput ? { llmApiKey: apiKeyInput } : {}),
         showCitations: agent.showCitations,
         strictMode: agent.strictMode,
         allowedDomains: agent.allowedDomains,
-        modelProvider: agent.modelProvider,
-        modelName: agent.modelName,
+        // Which model answers is ours to run, not a customer setting. The
+        // server ignores these from anyone else as well.
+        ...(isAdmin
+          ? {
+              llmBaseUrl: agent.llmBaseUrl,
+              ...(apiKeyInput ? { llmApiKey: apiKeyInput } : {}),
+              modelProvider: agent.modelProvider,
+              modelName: agent.modelName,
+            }
+          : {}),
         temperature: agent.temperature,
       }),
     });
@@ -879,7 +888,7 @@ export function AgentStudio({
   // saying so, the page counter restarting at 1 reads as all the work lost.
   const savedPages = jobDetail?.durablePages ?? 0;
   const reuseNote = savedPages
-    ? `${savedPages.toLocaleString()} ${savedPages === 1 ? "page is" : "pages are"} already embedded and saved. Reading pages again is the fast part - embedding is the slow part, and anything unchanged is reused rather than embedded twice.`
+    ? `${savedPages.toLocaleString()} ${savedPages === 1 ? "page is" : "pages are"} already learned and saved. Reading pages again is quick; learning them is the slow part, and anything unchanged is reused rather than learned twice.`
     : "Pages are saved as they finish, so stopping keeps whatever is already done.";
 
   return (
@@ -1426,9 +1435,10 @@ export function AgentStudio({
               {/* The accepted formats were only ever declared in the file
                   picker's `accept` filter, so anyone who did not open the
                   dialog had no way to know what could be uploaded. */}
-              Accepts PDF, Excel, CSV, TXT, Markdown, JSON, and HTML — up to{" "}
+              Accepts PDF, Excel, CSV, TXT, Markdown, JSON, and HTML, up to{" "}
               {fileLimitLabel}. Crawling covers up to{" "}
-              {crawlLimit.toLocaleString()} pages per website.
+              {(isAdmin ? crawlLimit : Math.min(100, crawlLimit)).toLocaleString()}{" "}
+              pages per website.
             </small>
             {textOpen && (
               <form className="knowledge-inline-editor" onSubmit={addText}>
@@ -1528,10 +1538,11 @@ export function AgentStudio({
           </section>
           <aside className="knowledge-summary">
             <span><DatabaseZap size={17} /></span>
-            <h3>How retrieval works</h3>
+            <h3>How your chatbot learns</h3>
             <p>
-              Every page is converted into overlapping passages and indexed
-              with both semantic vectors and full-text search.
+              Every page is read, split into short passages, and searched both
+              by meaning and by exact words, so visitors find answers however
+              they phrase the question.
             </p>
             <ul>
               <li><CheckCircle2 size={13} /> Citations remain linked to their page</li>
@@ -1609,7 +1620,7 @@ export function AgentStudio({
             <label className="field">
               <span>System prompt</span>
               <textarea rows={8} value={agent.systemPrompt} onChange={(event) => patch("systemPrompt", event.target.value)} />
-              <small>The grounded-context rules are enforced separately.</small>
+              <small>Whatever these say, your chatbot only answers from your own content.</small>
             </label>
             <div className="two-fields">
               <label className="field"><span>Welcome message</span><textarea rows={3} value={agent.welcomeMessage} onChange={(event) => patch("welcomeMessage", event.target.value)} /></label>
@@ -1631,6 +1642,8 @@ export function AgentStudio({
               }
               value={agent.businessHours}
             />
+            {isAdmin ? (
+            <>
             <label className="field">
               <span>Answer engine</span>
               <select value={agent.modelProvider} onChange={(event) => patch("modelProvider", event.target.value)}>
@@ -1670,6 +1683,8 @@ export function AgentStudio({
                 </label>
               </>
             )}
+            </>
+            ) : null}
           </aside>
           <section className="settings-panel danger-panel">
             <div className="panel-heading">
@@ -1820,14 +1835,19 @@ export function AgentStudio({
               onChange={(value) => patch("helpCenterEnabled", value)}
               value={agent.helpCenterEnabled}
             />
-            {isAdmin ? (
+            {canRemoveBranding ? (
               <Toggle
                 detail="Hide or show the ChatGrain attribution below the composer."
                 label='Show "Powered by ChatGrain"'
                 onChange={(value) => patch("showBranding", value)}
                 value={agent.showBranding}
               />
-            ) : null}
+            ) : (
+              <p className="studio-plan-note">
+                Hiding &ldquo;Powered by ChatGrain&rdquo; is part of the Scale
+                plan. <a href="/dashboard/billing">See plans</a>
+              </p>
+            )}
           </section>
           <div className="appearance-preview">
             <span>Preview</span>

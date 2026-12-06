@@ -390,7 +390,7 @@ export default function Home() {
                 <p>{plan.tagline}</p>
                 <ul>
                   <li><Check size={14} /> {formatNumber(plan.replies)} AI replies / month</li>
-                  <li><Check size={14} /> {plan.chatbots} chatbot{plan.chatbots > 1 ? "s" : ""}, {plan.members} member{plan.members > 1 ? "s" : ""}</li>
+                  <li><Check size={14} /> {plan.chatbots} chatbot{plan.chatbots > 1 ? "s" : ""}</li>
                   <li><Check size={14} /> Sync: {plan.autoSync.toLowerCase()}</li>
                 </ul>
               </article>

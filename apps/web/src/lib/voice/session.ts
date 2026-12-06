@@ -2,13 +2,16 @@ import { desc, eq, sql } from "drizzle-orm";
 import type { Agent } from "@/lib/db/schema";
 import {
   answerQuestionStream,
+  replyLimitAnswer,
   smallTalkKind,
   type AnswerHistoryMessage,
+  type AnswerStreamEvent,
 } from "@/lib/chat/answer";
 import { db } from "@/lib/db/client";
 import { conversations, messages } from "@/lib/db/schema";
 import { logger } from "@/lib/observability/logger";
 import { recordUsage } from "@/lib/usage/record";
+import { replyAllowanceExhausted } from "@/lib/billing/usage";
 import { pcmDurationMs } from "@/lib/voice/audio";
 import {
   CAPTURE_SAMPLE_RATE,
@@ -290,6 +293,7 @@ export class VoiceSession {
     let audioStarted = false;
     let answer = "";
     let grounded = true;
+    let billable = true;
     let streamed = "";
     let persisted = false;
     let citations: Array<{
@@ -387,6 +391,7 @@ export class VoiceSession {
         content,
         citations: answerCitations,
         grounded: wasGrounded,
+        billable,
         latencyMs: Date.now() - startedAt,
       });
       await db
@@ -401,12 +406,19 @@ export class VoiceSession {
     };
 
     try {
-      for await (const event of answerQuestionStream(
-        this.deps.agent,
-        question,
-        history,
-        { voice: true, signal },
-      )) {
+      // Past the monthly allowance the caller hears the contact offer, the
+      // same as a typed chat.
+      const agent = this.deps.agent;
+      const limited = await replyAllowanceExhausted(agent.workspaceId);
+      const events: AsyncIterable<AnswerStreamEvent> = limited
+        ? (async function* () {
+            yield { type: "final" as const, ...(await replyLimitAnswer(agent)) };
+          })()
+        : answerQuestionStream(agent, question, history, {
+            voice: true,
+            signal,
+          });
+      for await (const event of events) {
         if (signal.aborted) return;
         if (event.type === "delta") {
           streamed += event.text;
@@ -417,6 +429,7 @@ export class VoiceSession {
         answer = event.answer;
         grounded = event.grounded;
         citations = event.citations;
+        billable = event.billable !== false;
       }
       if (signal.aborted) return;
 
