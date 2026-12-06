@@ -177,8 +177,8 @@ export function ActionManager({ initialActions, agents }: { initialActions: Acti
           <h1>Turn answers into outcomes</h1>
           <p>Send events to your own systems, look things up in your API, and point visitors to the right page.</p>
         </div>
-        <button className="app-primary-button" disabled={!agents.length} onClick={() => setOpen(true)}>
-          <Plus size={15} /> New action
+        <button aria-label="New action" className="app-primary-button" disabled={!agents.length} onClick={() => setOpen(true)}>
+          <Plus size={15} /> <span className="button-label">New action</span>
         </button>
       </div>
       {open && (

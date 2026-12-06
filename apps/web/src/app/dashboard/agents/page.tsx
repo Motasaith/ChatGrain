@@ -67,7 +67,7 @@ export default async function AgentsPage() {
           <h1>Your AI support team</h1>
           <p>Train, test, customize, and deploy each agent independently.</p>
         </div>
-        <Link className="app-primary-button" href="/dashboard/agents/new">
+        <Link aria-label="New agent" className="app-primary-button" href="/dashboard/agents/new">
           <Plus size={16} /> <span className="button-label">New agent</span>
         </Link>
       </div>

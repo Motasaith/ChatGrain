@@ -4514,6 +4514,23 @@ button {
   background: var(--green-pale);
 }
 
+.not-found-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* Standalone text links were 21px tall, under the 24px minimum for a touch
+   target. Links inside a sentence are exempt and keep their line height. */
+.home-text-link,
+.feature-card > a {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+}
+
 .route-error h2,
 .global-error h1,
 .not-found-page h1 { margin: 7px 0 0; font-size: 20px; }

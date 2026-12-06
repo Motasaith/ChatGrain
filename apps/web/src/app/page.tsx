@@ -208,7 +208,7 @@ export default function Home() {
                   </div>
                 ))}
               </div>
-              <Link href="/dashboard/activity">
+              <Link href="/docs/conversations-and-handoff">
                 Review conversations <ArrowRight size={14} />
               </Link>
             </article>

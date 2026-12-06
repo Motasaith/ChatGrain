@@ -1788,7 +1788,7 @@ export function AgentStudio({
             <label className="field"><span>Description</span><input value={agent.description} onChange={(event) => patch("description", event.target.value)} /></label>
             <label className="field">
               <span>Primary color</span>
-              <div className="color-field"><input type="color" value={agent.primaryColor} onChange={(event) => patch("primaryColor", event.target.value)} /><input value={agent.primaryColor} onChange={(event) => patch("primaryColor", event.target.value)} /></div>
+              <div className="color-field"><input type="color" value={agent.primaryColor} onChange={(event) => patch("primaryColor", event.target.value)} /><input aria-label="Primary color hex code" value={agent.primaryColor} onChange={(event) => patch("primaryColor", event.target.value)} /></div>
             </label>
             <div className="two-fields">
               <label className="field">

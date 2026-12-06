@@ -317,6 +317,21 @@ const ABOUT_ASSISTANT =
 const ABOUT_ASSISTANT_URDU =
   /^(?:(?:ہیلو|جی|اچھا)\s+)*(?:آپ|تم)\s+کون\s+(?:ہو|ہیں)|^آپ\s+کیا\s+کر\s+(?:سکتے|سکتی)\s+(?:ہو|ہیں)|^آپ\s+کا\s+نام\s+کیا\s+ہے/;
 
+/**
+ * "Can you speak Urdu?", "kya aap urdu mein baat kar sakte hain", "اردو میں بات
+ * کر سکتے ہیں؟". A question about the assistant, not the website, so retrieval
+ * has nothing to find and the visitor got the not-found reply in English,
+ * which answers the question in the worst possible way.
+ */
+const LANGUAGE_QUESTION =
+  /(?:^|\s)(?:can|could|do|will)\s+(?:you|u)\s+(?:speak|talk|understand|reply|answer|chat|write)(?:\s+(?:to\s+me|with\s+me))?(?:\s+in)?\s+(?:urdu|hindi|english|arabic|punjabi|roman\s+urdu)|(?:aap|ap|tum)\s+(?:urdu|english|hindi)\s+(?:mein|me|main|mai)\s+(?:baat|bat|jawab|reply)\s+(?:kar|kr)\s+(?:sakte|skte|sakti|sakty)|(?:urdu|english|hindi)\s+(?:mein|me|main|mai)\s+(?:baat|bat|bol)\s+(?:kar|kr|sakte|skte)|(?:آپ|تم)\s+(?:اردو|انگلش|انگریزی)\s+میں\s+(?:بات|جواب)\s+کر\s+(?:سکتے|سکتی)|(?:اردو|انگلش|انگریزی)\s+میں\s+(?:بات|بول|جواب)/;
+
+export function isLanguageQuestion(question: string) {
+  const words =
+    question.normalize("NFKC").toLowerCase().replace(/[’']/g, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+  return LANGUAGE_QUESTION.test(words.join(" "));
+}
+
 function isLaughter(word: string) {
   return /^(?:ha){2,}h?$|^(?:he){2,}$|^l+o+l+$|^(?:hehe|hihi)+$/.test(word);
 }
@@ -423,7 +438,8 @@ export function smallTalkKind(question: string): SmallTalkKind | null {
       .match(/[\p{L}\p{N}]+/gu) ?? [];
   if (!words.length) return "greeting";
   if (words.length > 8) return null;
-  if (ABOUT_ASSISTANT.test(words.join(" ")) || ABOUT_ASSISTANT_URDU.test(words.join(" "))) {
+  const joined = words.join(" ");
+  if (ABOUT_ASSISTANT.test(joined) || ABOUT_ASSISTANT_URDU.test(joined) || LANGUAGE_QUESTION.test(joined)) {
     return "about_assistant";
   }
 
@@ -566,7 +582,19 @@ export function fallbackReply(agent: Agent, question: string, offerContact = fal
     : agent.fallbackMessage;
 }
 
+/** The answer to "can you speak Urdu?": yes, in the language it was asked in. */
+function languageReply(question: string) {
+  if (isUrduScript(question)) {
+    return "جی ہاں، اردو میں بات ہو سکتی ہے۔ آپ اپنا سوال اردو میں پوچھیے۔";
+  }
+  if (/\b(?:aap|ap|tum|mein|me|kya|sakte|skte)\b/i.test(question)) {
+    return "Ji haan, Urdu mein baat ho sakti hai. Apna sawal Urdu ya Roman Urdu mein poochiye.";
+  }
+  return "Yes. I can reply in English, Urdu and other languages: write in whichever you prefer and I'll answer in the same.";
+}
+
 function fixedSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question = "") {
+  if (kind === "about_assistant" && isLanguageQuestion(question)) return languageReply(question);
   if (isUrduScript(question)) return urduSocialReply(agent, kind, question);
   if (kind === "greeting") return agent.welcomeMessage;
   if (kind === "thanks") {
@@ -598,7 +626,8 @@ async function smallTalkAnswer(
   { voice = false }: { voice?: boolean } = {},
 ): Promise<AnswerResult> {
   let answer = fixedSocialReply(agent, kind, question);
-  if (kind === "acknowledgement" || kind === "about_assistant" || kind === "chat") {
+  const languageQuestion = kind === "about_assistant" && isLanguageQuestion(question);
+  if (!languageQuestion && (kind === "acknowledgement" || kind === "about_assistant" || kind === "chat")) {
     const written = await writeSmallTalkReply({
       message: question,
       history: afterLastHandoff(history).map(({ role, content }) => ({
@@ -1239,6 +1268,22 @@ export function retrievalConfidence(best: RetrievalHit | undefined) {
 }
 
 /**
+ * "English" when the pages retrieval looked at are written in Latin script,
+ * which for the sites ChatGrain serves means English. Null when unsure, so a
+ * Urdu site is never searched in translation.
+ */
+export function pageLanguageOf(hits: RetrievalHit[]) {
+  const sample = hits
+    .slice(0, 6)
+    .map((hit) => `${hit.title} ${hit.content.slice(0, 400)}`)
+    .join(" ");
+  const latin = (sample.match(/[A-Za-z]/g) ?? []).length;
+  const other = (sample.match(/[؀-ۿऀ-ॿ]/g) ?? []).length;
+  if (latin < 200) return null;
+  return latin > other * 10 ? "English" : null;
+}
+
+/**
  * Retrieval, with one repair attempt when the first pass finds nothing good.
  *
  * A misspelled word costs more than it looks like it should: the keyword,
@@ -1264,6 +1309,8 @@ async function retrieveWithRepair(
 
   const rewritten = await rewriteSearchQuery({
     question,
+    siteName: agent.name,
+    pageLanguage: pageLanguageOf(hits),
     providers: providersForAgent({
       llmBaseUrl: agent.llmBaseUrl,
       llmApiKey: decryptSecret(agent.llmApiKeyEncrypted),
@@ -1496,6 +1543,64 @@ export function cleanGeneratedAnswer(answer: string) {
     .trim();
 }
 
+const digitsOf = (value: string) => value.replace(/\D/g, "");
+
+/**
+ * Contact links in a generated answer must point where the site says.
+ *
+ * Copying a long number is where a model slips: asked about lessons, it wrote
+ * a WhatsApp link to wa.me/4475579598 when the page says 447975579598, so a
+ * visitor tapping it would message a stranger. A WhatsApp, phone or email link
+ * whose number or address is not in the site's own text is replaced with the
+ * site's one when there is exactly one, and otherwise reduced to its label.
+ */
+export function verifyContactLinks(answer: string, sourceText: string) {
+  const sourceDigits = digitsOf(sourceText);
+  const sourceLower = sourceText.toLowerCase();
+  const known = (kind: "wa" | "tel" | "mail") => {
+    const pattern =
+      kind === "wa"
+        ? /(?:https?:\/\/)?wa\.me\/\d{7,15}/gi
+        : kind === "tel"
+          ? /tel:\+?[\d-]{7,20}/gi
+          : /mailto:[\w.+-]+@[\w-]+\.[\w.]+/gi;
+    return [...new Set(sourceText.match(pattern) ?? [])];
+  };
+  const fix = (url: string): string | null => {
+    const lower = url.toLowerCase();
+    const kind = /wa\.me\//.test(lower) ? "wa" : lower.startsWith("tel:") ? "tel" : lower.startsWith("mailto:") ? "mail" : null;
+    if (!kind) return url;
+    if (kind === "mail") {
+      const address = lower.slice("mailto:".length).split("?")[0];
+      if (sourceLower.includes(address)) return url;
+    } else {
+      const digits = digitsOf(url.split("?")[0]);
+      if (digits.length >= 7 && sourceDigits.includes(digits)) return url;
+    }
+    const candidates = known(kind);
+    if (candidates.length === 1) {
+      const only = candidates[0];
+      return kind === "wa" && !/^https?:/i.test(only) ? `https://${only}` : only;
+    }
+    return null;
+  };
+  return answer
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (whole, label: string, url: string) => {
+      const fixed = fix(url);
+      if (fixed === url) return whole;
+      return fixed ? `[${label}](${fixed})` : label;
+    })
+    .replace(/(^|[\s(])((?:https?:\/\/)?wa\.me\/\d{7,15})/gi, (whole, before: string, url: string) => {
+      const fixed = fix(url);
+      return fixed === url ? whole : `${before}${fixed ?? ""}`;
+    });
+}
+
+/** Everything the answer may take a contact detail from. */
+function contactSource(agent: Agent, hits: RetrievalHit[]) {
+  return [agent.fallbackMessage, agent.description, ...hits.map((hit) => `${hit.url ?? ""} ${hit.content}`)].join("\n");
+}
+
 export function addRequestedEvidenceLinks(
   answer: string,
   question: string,
@@ -1590,6 +1695,126 @@ function alternativePages(hits: RetrievalHit[], limit = 5) {
       return true;
     })
     .slice(0, limit);
+}
+
+const DEFAULT_FALLBACK_MESSAGES = new Set(
+  [
+    "I couldn’t find a reliable answer in the connected sources.",
+    "I couldn't find a reliable answer in the connected sources.",
+  ].map((message) => message.toLowerCase()),
+);
+
+/**
+ * The owner's own not-found message, when it is worth passing on: written by
+ * them and holding a way to reach the team. Ladies First's, for example,
+ * carries a WhatsApp link and two phone numbers.
+ */
+function ownerContactNote(agent: Agent) {
+  const message = agent.fallbackMessage?.trim() ?? "";
+  if (!message || DEFAULT_FALLBACK_MESSAGES.has(message.toLowerCase())) return null;
+  return CONTACT_PATTERN.test(message) ? message : null;
+}
+
+/** A link, an email address, or a phone number. */
+const CONTACT_PATTERN = /https?:\/\/|www\.|[\w.+-]+@[\w-]+\.[\w.]+|\+?\d[\d\s-]{6,}\d/;
+
+/**
+ * The contact details in the owner's note that a written reply left out, so
+ * the model rewording the note can never lose the phone number in it.
+ */
+export function missingContacts(reply: string, note: string) {
+  const digits = (value: string) => value.replace(/\D/g, "");
+  const replyDigits = digits(reply);
+  const found = [
+    ...(note.match(/\[[^\]]+\]\([^)]+\)/g) ?? []),
+    ...(note.replace(/\[[^\]]+\]\([^)]+\)/g, " ").match(/https?:\/\/[^\s)]+|[\w.+-]+@[\w-]+\.[\w.]+|\+?\d[\d\s-]{6,}\d/g) ?? []),
+  ];
+  return [...new Set(found)].filter((item) => {
+    const link = item.match(/\]\(([^)]+)\)/)?.[1];
+    if (link) return !reply.includes(link);
+    if (/^\+?\d[\d\s-]+$/.test(item)) return !replyDigits.includes(digits(item));
+    return !reply.includes(item.replace(/[.,]$/, ""));
+  });
+}
+
+const topicCache = new Map<string, { at: number; titles: string[] }>();
+
+/**
+ * Titles of the site's main pages, for suggesting what it does cover when
+ * retrieval found nothing near the question. Shallow URLs first: /pricing and
+ * /features say more about a site than its fortieth blog post. Cached for ten
+ * minutes per chatbot.
+ */
+async function siteTopics(agentId: string, hits: RetrievalHit[]) {
+  const fromHits = alternativePages(hits).map((hit) => hit.title);
+  if (fromHits.length >= 4) return fromHits;
+  const cached = topicCache.get(agentId);
+  let titles = cached && Date.now() - cached.at < 10 * 60_000 ? cached.titles : null;
+  if (!titles) {
+    try {
+      const rows = await db.execute<{ title: string }>(sql`
+        select d.title
+        from documents d join sources s on s.id = d.source_id
+        where s.agent_id = ${agentId} and d.title <> ''
+        order by length(coalesce(d.canonical_url, '')) asc, d.title asc
+        limit 30
+      `);
+      titles = [...new Set(rows.map((row) => row.title.trim()))].slice(0, 10);
+    } catch (error) {
+      logger.warn({ error }, "Could not read site topics for a not-found reply");
+      titles = [];
+    }
+    topicCache.set(agentId, { at: Date.now(), titles });
+  }
+  return [...new Set([...fromHits, ...titles])].slice(0, 10);
+}
+
+/**
+ * The reply when nothing on the site answers the message.
+ *
+ * It used to be one fixed sentence, "I couldn't find a reliable answer in the
+ * connected sources", sent to every such message. Seen twice it reads as a
+ * broken bot, and it tells the visitor nothing: not whether they were
+ * understood, nor what they could ask instead. The model now writes the reply
+ * for this message, in the visitor's language, pointing at what the site does
+ * cover, and asking again when the message looks misheard. It still never
+ * answers from outside the site. The fixed message is only the fallback when
+ * the model is slow or unreachable.
+ */
+async function noAnswerReply(
+  agent: Agent,
+  question: string,
+  history: AnswerHistoryMessage[],
+  hits: RetrievalHit[],
+  { offerContact = false, voice = false }: { offerContact?: boolean; voice?: boolean } = {},
+) {
+  const note = ownerContactNote(agent);
+  const written = await writeDecline({
+    question,
+    agentName: agent.name,
+    topics: await siteTopics(agent.id, hits),
+    history: afterLastHandoff(history).map(({ role, content }) => ({ role, content })),
+    ownerNote: note,
+    voice,
+    providers: providersForAgent({
+      llmBaseUrl: agent.llmBaseUrl,
+      llmApiKey: decryptSecret(agent.llmApiKeyEncrypted),
+      modelName: agent.modelName,
+    }),
+  });
+  if (!written) return fallbackReply(agent, question, offerContact);
+  const urdu = isUrduScript(question);
+  let reply = written;
+  const missing = note && !voice ? missingContacts(reply, note) : [];
+  if (missing.length) {
+    reply += `\n\n${urdu ? "ٹیم سے رابطہ:" : "You can reach the team here:"} ${missing.join(", ")}`;
+  }
+  if (offerContact) {
+    reply += urdu
+      ? "\n\nاگر آپ چاہیں تو اپنا فون نمبر یا ای میل دے دیں، ویب سائٹ کی ٹیم آپ سے رابطہ کرے گی۔"
+      : "\n\nIf you would like, leave your contact details and the website team can follow up.";
+  }
+  return reply;
 }
 
 /**
@@ -1801,7 +2026,10 @@ export async function answerQuestion(
     if (generated.status === "answered") {
       return {
         answer: addRequestedEvidenceLinks(
-          cleanGeneratedAnswer(generated.text),
+          verifyContactLinks(
+            cleanGeneratedAnswer(generated.text),
+            contactSource(agent, imageEvidence),
+          ),
           question,
           imageEvidence,
         ),
@@ -1824,8 +2052,9 @@ export async function answerQuestion(
       .find((message) => message.role === "assistant");
     const repeatedFailure = previousAssistant?.grounded === false;
     return {
-      answer:
-        fallbackReply(agent, question, repeatedFailure),
+      answer: await noAnswerReply(agent, question, history, hits, {
+        offerContact: repeatedFailure,
+      }),
       grounded: false,
       confidence,
       citations: [],
@@ -1857,14 +2086,17 @@ export async function answerQuestion(
       : extractiveAnswer(question, evidenceHits);
   const answer = answered
     ? addRequestedEvidenceLinks(
-        cleanGeneratedAnswer(answered),
+        verifyContactLinks(
+          cleanGeneratedAnswer(answered),
+          contactSource(agent, evidenceHits),
+        ),
         question,
         evidenceHits,
       )
     : listFallback?.answer ?? extracted?.answer ?? "";
   if (!answer) {
     return {
-      answer: fallbackReply(agent, question),
+      answer: await noAnswerReply(agent, question, history, hits),
       grounded: false,
       confidence,
       citations: [],
@@ -2036,7 +2268,10 @@ export async function* answerQuestionStream(
     const repeatedFailure = previousAssistant?.grounded === false;
     yield {
       type: "final",
-      answer: fallbackReply(agent, question, repeatedFailure),
+      answer: await noAnswerReply(agent, question, history, hits, {
+        offerContact: repeatedFailure,
+        voice,
+      }),
       grounded: false,
       confidence,
       citations: [],
@@ -2125,7 +2360,10 @@ export async function* answerQuestionStream(
     generated || listFallback ? null : extractiveAnswer(question, evidenceHits);
   const answer = generated
     ? addRequestedEvidenceLinks(
-        cleanGeneratedAnswer(generated),
+        verifyContactLinks(
+          cleanGeneratedAnswer(generated),
+          contactSource(agent, evidenceHits),
+        ),
         question,
         evidenceHits,
       )
@@ -2134,7 +2372,7 @@ export async function* answerQuestionStream(
   if (!answer) {
     yield {
       type: "final",
-      answer: fallbackReply(agent, question),
+      answer: await noAnswerReply(agent, question, history, hits, { voice }),
       grounded: false,
       confidence,
       citations: [],

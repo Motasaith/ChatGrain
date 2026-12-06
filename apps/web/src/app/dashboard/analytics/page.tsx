@@ -23,8 +23,14 @@ export default async function AnalyticsPage({
   const [summary] = await db
     .select({
       conversations: sql<number>`count(distinct ${conversations.id})::int`,
-      visitors: sql<number>`count(distinct ${conversations.sessionId})::int`,
-      resolved: sql<number>`count(distinct ${conversations.id}) filter (where ${conversations.status} = 'resolved')::int`,
+      // The widget's per-browser visitor id; a conversation without one (an
+      // API or voice caller) counts as its own visitor. session_id is new for
+      // every conversation, so counting it made "visitors" equal "conversations".
+      visitors: sql<number>`count(distinct coalesce(${conversations.externalUserId}, ${conversations.sessionId}))::int`,
+      // Answered without a person: no ticket opened and no operator reply.
+      // Counting status = 'resolved' showed 0%, because nothing marks a
+      // conversation resolved unless an operator clicks it.
+      resolved: sql<number>`count(distinct ${conversations.id}) filter (where not exists (select 1 from tickets ht where ht.conversation_id = ${conversations.id}) and not exists (select 1 from messages hm where hm.conversation_id = ${conversations.id} and hm.role = 'operator'))::int`,
       averageLatency: sql<number>`coalesce(avg(${messages.latencyMs}) filter (where ${messages.role} = 'assistant'), 0)::int`,
     })
     .from(agents)
@@ -84,7 +90,7 @@ export default async function AnalyticsPage({
       </div>
       <div className="stats-grid">
         <Metric icon={MessageCircleMore} label="Conversations" value={Number(summary?.conversations || 0).toLocaleString()} detail="All time" />
-        <Metric icon={ShieldCheck} label="Resolution rate" value={`${resolution}%`} detail="Marked resolved" />
+        <Metric icon={ShieldCheck} label="Handled by AI" value={`${resolution}%`} detail="No ticket or operator reply" />
         <Metric icon={ThumbsUp} label="Helpful answers" value={ratings?.total ? `${csat}%` : "—"} detail={`${Number(ratings?.total || 0)} ratings`} />
         <Metric icon={Timer} label="Average response" value={`${Number(summary?.averageLatency || 0)} ms`} detail="Server latency" />
       </div>
