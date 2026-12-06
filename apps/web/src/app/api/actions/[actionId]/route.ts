@@ -21,7 +21,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ ac
   const requestId = crypto.randomUUID();
   try {
     const { actionId } = await params;
-    const { action: current } = await requireAction(actionId);
+    const { action: current } = await requireAction(actionId, { manage: true });
     const input = schema.parse(await readJson(request));
     const previous = (current.config ?? {}) as Record<string, unknown>;
     let config: Record<string, unknown> | undefined;
@@ -55,7 +55,7 @@ export async function DELETE(_: Request, { params }: { params: Promise<{ actionI
   const requestId = crypto.randomUUID();
   try {
     const { actionId } = await params;
-    await requireAction(actionId);
+    await requireAction(actionId, { manage: true });
     await db.delete(actions).where(eq(actions.id, actionId));
     return new NextResponse(null, { status: 204 });
   } catch (error) { return errorResponse(error, requestId); }

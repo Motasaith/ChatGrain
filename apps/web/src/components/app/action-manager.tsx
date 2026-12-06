@@ -455,6 +455,11 @@ function ActionFields({
       <small className="action-hint">
         Put a parameter in the URL as {"{name}"}. Other parameters go in the query string (GET) or the JSON body (POST).
       </small>
+      <p className="action-warning">
+        <b>Anyone chatting can use this.</b> Visitors are not signed in, so the chatbot cannot tell who they are. Only connect
+        an API that is safe to answer for anyone: for an order lookup, ask for the order number and the email used to
+        order, and have your API return only order status, never addresses, payment details or other customers&apos; data.
+      </p>
       {whenToUse}
       <div className="action-rows">
         <span>Parameters the chatbot collects from the visitor</span>

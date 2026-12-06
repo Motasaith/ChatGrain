@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { CREATABLE_ACTION_TYPES, publicActionConfig, storedActionConfig } from "@/lib/actions/config";
 import { requireAgent } from "@/lib/agents/access";
+import { requireActionManager } from "@/lib/actions/access";
 import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { db } from "@/lib/db/client";
 import { actions, agents } from "@/lib/db/schema";
@@ -33,6 +34,7 @@ export async function GET() {
 export async function POST(request: Request) {
   const requestId = crypto.randomUUID();
   try {
+    await requireActionManager();
     const input = schema.parse(await readJson(request));
     await requireAgent(input.agentId);
     const { config, newSecret } = storedActionConfig(input.type, input.config);

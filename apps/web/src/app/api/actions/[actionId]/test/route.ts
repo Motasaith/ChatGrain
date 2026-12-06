@@ -21,8 +21,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
   const requestId = crypto.randomUUID();
   try {
     const { actionId } = await params;
-    const { action, workspaceId } = await requireAction(actionId);
+    const { action, workspaceId } = await requireAction(actionId, { manage: true });
     rateLimit(`action-test:${actionId}`, 10, 60_000);
+    // Per workspace too, so many actions cannot turn this into a request relay.
+    rateLimit(`action-test-workspace:${workspaceId}`, 30, 60_000);
     const input = schema.parse(await readJson(request).catch(() => ({})));
     const config = (action.config ?? {}) as Record<string, unknown>;
 

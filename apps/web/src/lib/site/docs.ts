@@ -270,6 +270,7 @@ export const docs: ContentPage[] = [
         blocks: [
           { p: "Choose GET or POST, a URL, and the parameters the chatbot should collect from the visitor. Put a parameter in the URL as `{name}`; the rest go in the query string (GET) or a JSON body (POST). If a required value is missing, the chatbot asks the visitor for it first." },
           { p: "Add headers such as `Authorization` for your API key. Header values are stored encrypted and never shown again. The API must be reachable on the public internet and answer within 8 seconds." },
+          { p: "Visitors are not signed in, so treat every call as coming from a stranger. Only connect an API that is safe to answer for anyone: for an order lookup, require the order number together with the email used to order, and return only what the visitor needs, never addresses, payment details or other customers' data." },
         ],
       },
       {

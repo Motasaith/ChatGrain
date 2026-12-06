@@ -4175,6 +4175,17 @@ button {
 
 .action-note { margin: 0; color: var(--muted); font-size: 12.5px; }
 
+.action-warning {
+  margin: 0;
+  border: 1px solid #f0dfb0;
+  border-radius: 9px;
+  padding: 9px 11px;
+  color: #6b5413;
+  background: #fffaf0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .action-result {
   margin: 0;
   border-radius: 8px;
