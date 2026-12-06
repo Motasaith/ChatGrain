@@ -134,6 +134,7 @@ describe("smallTalkKind - Urdu script", () => {
   // "I couldn't find that in the current website content" in English.
   it("recognises greetings, thanks and goodbyes", () => {
     expect(smallTalkKind("ہیلو")).toBe("greeting");
+    expect(smallTalkKind("ہلو")).toBe("greeting");
     expect(smallTalkKind("السلام علیکم")).toBe("greeting");
     expect(smallTalkKind("ہیلو، آپ کیسے ہیں؟")).toBe("greeting");
     expect(smallTalkKind("بہت شکریہ")).toBe("thanks");

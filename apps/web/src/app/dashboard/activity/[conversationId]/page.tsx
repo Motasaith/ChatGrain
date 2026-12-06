@@ -1,5 +1,5 @@
-import { and, asc, eq } from "drizzle-orm";
-import { ArrowLeft, Bot, ExternalLink, ShieldCheck, UserRound } from "lucide-react";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import { ArrowLeft, Bot, ExternalLink, ShieldCheck, ThumbsDown, ThumbsUp, UserRound } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ConversationActions } from "@/components/app/conversation-actions";
@@ -8,6 +8,7 @@ import { db } from "@/lib/db/client";
 import {
   agents,
   conversations,
+  feedback,
   messageAttachments,
   messages,
   tickets,
@@ -27,6 +28,13 @@ export default async function ConversationPage({ params }: { params: Promise<{ c
     .select()
     .from(messageAttachments)
     .where(eq(messageAttachments.conversationId, conversationId));
+  const ratings = history.length
+    ? await db
+        .select({ messageId: feedback.messageId, rating: feedback.rating, comment: feedback.comment })
+        .from(feedback)
+        .where(inArray(feedback.messageId, history.map((message) => message.id)))
+    : [];
+  const ratingFor = new Map(ratings.map((entry) => [entry.messageId, entry]));
   const [ticket] = await db
     .select()
     .from(tickets)
@@ -80,6 +88,17 @@ export default async function ConversationPage({ params }: { params: Promise<{ c
                             </div>
                           ) : null,
                         )}
+                    </div>
+                  ) : null}
+                  {ratingFor.has(message.id) ? (
+                    <div className={`transcript-rating ${ratingFor.get(message.id)!.rating > 0 ? "is-up" : "is-down"}`}>
+                      <b>
+                        {ratingFor.get(message.id)!.rating > 0 ? <ThumbsUp size={11} /> : <ThumbsDown size={11} />}
+                        {ratingFor.get(message.id)!.rating > 0 ? "Visitor found this helpful" : "Visitor found this not helpful"}
+                      </b>
+                      {ratingFor.get(message.id)!.comment?.trim() ? (
+                        <q>{ratingFor.get(message.id)!.comment!.trim()}</q>
+                      ) : null}
                     </div>
                   ) : null}
                   {message.citations?.length ? (
