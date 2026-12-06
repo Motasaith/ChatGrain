@@ -220,3 +220,39 @@ describe("truncated responses", () => {
     expect(await response.text()).toContain("decompressed");
   });
 });
+
+describe("isBlockedAddress", () => {
+  it("blocks private, loopback, metadata and reserved addresses", async () => {
+    const { isBlockedAddress } = await import("./public-url");
+    for (const address of [
+      "127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254",
+      "100.64.0.1", "0.0.0.0", "198.18.0.1", "255.255.255.255", "224.0.0.1",
+      "::1", "::", "fd00::1", "fe80::1%eth0", "ff02::1",
+      "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:a9fe:a9fe", "0:0:0:0:0:ffff:7f00:1",
+      "64:ff9b::7f00:1", "2002:7f00:1::", "not-an-ip",
+    ]) {
+      expect(isBlockedAddress(address), address).toBe(true);
+    }
+  });
+
+  it("allows public addresses", async () => {
+    const { isBlockedAddress } = await import("./public-url");
+    for (const address of ["93.184.216.34", "8.8.8.8", "2606:4700:4700::1111", "::ffff:8.8.8.8"]) {
+      expect(isBlockedAddress(address), address).toBe(false);
+    }
+  });
+
+  it("refuses a URL whose name resolves to an IPv4-mapped loopback", async () => {
+    dnsResult.address = "::ffff:7f00:1";
+    await expect(validatePublicUrl("https://rebind.example.com")).rejects.toMatchObject({
+      code: "PRIVATE_URL_BLOCKED",
+    });
+  });
+
+  it("refuses this machine's own addresses", async () => {
+    const { networkInterfaces } = await import("node:os");
+    const { isBlockedAddress } = await import("./public-url");
+    const own = Object.values(networkInterfaces()).flat().map((entry) => entry?.address).filter(Boolean) as string[];
+    for (const address of own) expect(isBlockedAddress(address), address).toBe(true);
+  });
+});

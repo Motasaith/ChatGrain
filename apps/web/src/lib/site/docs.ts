@@ -255,13 +255,32 @@ export const docs: ContentPage[] = [
         title: "Action types",
         blocks: [
           { table: { head: ["Action", "What it does"], rows: [
-            ["Lead form", "Collects a visitor's contact details and message"],
-            ["Human handoff", "Passes the conversation to your team with the transcript"],
-            ["Open link", "Shows a button that opens a page, such as booking or checkout"],
-            ["Webhook", "Sends conversation data to a URL you choose, for your CRM or automations"],
-            ["Custom API", "Calls your own API to look something up, such as an order status"],
+            ["Lead form", "Built in: collects a visitor's contact details and message"],
+            ["Human handoff", "Built in: opens a ticket for your team with the transcript"],
+            ["Link", "Sends the visitor a link, such as your booking or pricing page, when their request matches"],
+            ["Webhook", "Sends a signed event to a URL you choose when a lead arrives, a visitor asks for a person, or a conversation is resolved"],
+            ["Custom API", "Calls your own API to look something up, such as an order status, and answers from the result"],
           ] } },
-          { p: "Create actions under **Actions** in the dashboard and describe when each one should be used; the agent offers it when a visitor's request matches." },
+          { p: "Create actions under **Actions** in the dashboard. For a link or a custom API, describe when it should be used; the chatbot uses it when a visitor's request matches. Each action has a test button." },
+        ],
+      },
+      {
+        id: "custom-api",
+        title: "Custom API",
+        blocks: [
+          { p: "Choose GET or POST, a URL, and the parameters the chatbot should collect from the visitor. Put a parameter in the URL as `{name}`; the rest go in the query string (GET) or a JSON body (POST). If a required value is missing, the chatbot asks the visitor for it first." },
+          { p: "Add headers such as `Authorization` for your API key. Header values are stored encrypted and never shown again. The API must be reachable on the public internet and answer within 8 seconds." },
+          { p: "Visitors are not signed in, so treat every call as coming from a stranger. Only connect an API that is safe to answer for anyone: for an order lookup, require the order number together with the email used to order, and return only what the visitor needs, never addresses, payment details or other customers' data." },
+        ],
+      },
+      {
+        id: "webhooks",
+        title: "Webhooks",
+        blocks: [
+          { p: "Each event is a POST with a JSON body: `event`, `createdAt`, `agent`, and `data` (the lead, ticket or conversation, with the recent transcript). The events are `lead.created`, `handoff.requested` and `conversation.resolved`." },
+          { p: "Every request carries `X-ChatGrain-Event`, `X-ChatGrain-Delivery`, `X-ChatGrain-Timestamp` (Unix seconds) and `X-ChatGrain-Signature`. The signature is `sha256=` followed by the HMAC-SHA256, in hex, of the timestamp, a dot, and the raw body, keyed with the signing secret shown when you create the webhook. Check it and reject timestamps older than five minutes:" },
+          { code: `const expected = "sha256=" + crypto.createHmac("sha256", SECRET).update(timestamp + "." + rawBody).digest("hex");` },
+          { p: "Answer with any 2xx status within 10 seconds. Failed deliveries are retried after 1 minute, 5 minutes, 30 minutes, 2 hours and 12 hours. **Recent deliveries** on the action shows what happened." },
         ],
       },
     ],

@@ -37,6 +37,7 @@ import {
   workerHeartbeatKey,
 } from "@/lib/jobs/liveness";
 import { processFileJob } from "@/lib/sources/process-file-job";
+import { deliverDueWebhooks } from "@/lib/actions/deliver";
 import { recordSystemLog } from "@/lib/observability/system-log";
 import { captureWorkerException } from "@/lib/observability/worker-sentry";
 
@@ -635,6 +636,21 @@ async function run() {
       captureWorkerException(error, { workerId, operation: "heartbeat" });
     });
   }, heartbeatInterval);
+  // Webhooks on their own timer: the poll loop below can spend minutes inside
+  // one crawl, and a lead's webhook should not wait for it.
+  let deliveringWebhooks = false;
+  const webhookTimer = setInterval(() => {
+    if (deliveringWebhooks || stopping) return;
+    deliveringWebhooks = true;
+    void deliverDueWebhooks()
+      .catch((error) => {
+        logger.warn({ error, workerId }, "Webhook delivery pass failed");
+        captureWorkerException(error, { workerId, operation: "webhooks" });
+      })
+      .finally(() => {
+        deliveringWebhooks = false;
+      });
+  }, 10_000);
   try {
     while (!stopping) {
       try {
@@ -680,6 +696,7 @@ async function run() {
     }
   } finally {
     clearInterval(heartbeatTimer);
+    clearInterval(webhookTimer);
   }
   logger.info({ workerId }, "ChatGrain worker stopped");
   await recordSystemLog("info", "ChatGrain worker stopped", { workerId });

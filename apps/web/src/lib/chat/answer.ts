@@ -1,15 +1,17 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Agent } from "@/lib/db/schema";
 import { db } from "@/lib/db/client";
-import { pinnedAnswers } from "@/lib/db/schema";
+import { actions as actionsTable, pinnedAnswers } from "@/lib/db/schema";
 import { embedText } from "@/lib/rag/embeddings";
 import {
   bestPinnedMatch,
   needsSemanticCheck,
 } from "@/lib/chat/pinned-match";
 import {
+  chooseAction,
   classifyConversationIntent,
   defaultLlmModel,
+  type ActionOption,
   describeImagesForSearch,
   generateGroundedAnswer,
   rewriteSearchQuery,
@@ -28,6 +30,8 @@ import {
   type RetrievalHit,
 } from "@/lib/rag/retrieve";
 import { isUrduScript } from "@/lib/voice/urdu-script";
+import type { CustomApiConfig, LinkConfig } from "@/lib/actions/config";
+import { callCustomApi, cleanParameters, missingParameters } from "@/lib/actions/custom-api";
 
 function asksForLatestLink(question: string) {
   return (
@@ -770,6 +774,125 @@ async function humanSupportAnswer(agent: Agent) {
  * The pricing promise is that nobody meets a dead widget: the visitor gets the
  * contact form, the team gets the lead, and nothing is charged for going over.
  */
+/**
+ * The chatbot's own actions: a custom API lookup ("where is my order 1234")
+ * or a page link, chosen by the model from each action's "when to use" text.
+ *
+ * Runs only for chatbots that have such actions, so everyone else pays no
+ * extra model call. Returns null when no action fits, and the normal answer
+ * follows. The model only chooses and extracts; the code validates the
+ * values, calls the API (through safeFetch) and then the normal grounded
+ * answer is written from the API's result, never from the model's memory.
+ */
+async function actionAnswer(
+  agent: Agent,
+  question: string,
+  history: AnswerHistoryMessage[],
+): Promise<AnswerResult | null> {
+  const rows = await db
+    .select({ id: actionsTable.id, name: actionsTable.name, type: actionsTable.type, config: actionsTable.config })
+    .from(actionsTable)
+    .where(
+      and(
+        eq(actionsTable.agentId, agent.id),
+        eq(actionsTable.enabled, true),
+        inArray(actionsTable.type, ["custom_api", "link"]),
+      ),
+    );
+  const usable = rows.filter((row) => {
+    const config = (row.config ?? {}) as { url?: unknown; whenToUse?: unknown };
+    return typeof config.url === "string" && typeof config.whenToUse === "string";
+  });
+  if (!usable.length) return null;
+
+  const providers = providersForAgent({
+    llmBaseUrl: agent.llmBaseUrl,
+    llmApiKey: decryptSecret(agent.llmApiKeyEncrypted),
+    modelName: agent.modelName,
+  });
+  const choice = await chooseAction({
+    message: question,
+    history: afterLastHandoff(history).map(({ role, content }) => ({ role, content })),
+    options: usable.map((row) => {
+      const config = row.config as { whenToUse: string; parameters?: ActionOption["parameters"] };
+      return { name: row.name, whenToUse: config.whenToUse, parameters: row.type === "custom_api" ? (config.parameters ?? []) : [] };
+    }),
+    providers,
+  });
+  const chosen = choice?.action ? usable.find((row) => row.name === choice.action) : undefined;
+  if (!choice || !chosen) return null;
+  const urdu = isUrduScript(question);
+
+  if (chosen.type === "link") {
+    const config = chosen.config as LinkConfig;
+    return {
+      answer: urdu
+        ? `اس کے لیے یہ صفحہ دیکھیں: [${config.label}](${config.url})`
+        : `Here is the page for that: [${config.label}](${config.url})`,
+      grounded: true,
+      confidence: 1,
+      citations: [],
+      billable: false,
+    };
+  }
+
+  const config = chosen.config as CustomApiConfig;
+  const values = cleanParameters(config, choice.parameters);
+  const missing = missingParameters(config, values);
+  if (missing.length) {
+    return {
+      answer:
+        choice.ask ||
+        (urdu
+          ? `یہ دیکھنے کے لیے مجھے یہ معلومات چاہیے: ${missing.map((item) => item.description).join("، ")}۔`
+          : `To look that up I need: ${missing.map((item) => item.description).join(", ")}.`),
+      grounded: true,
+      confidence: 1,
+      citations: [],
+      billable: false,
+    };
+  }
+
+  const result = await callCustomApi(config, values);
+  logger.info(
+    { agentId: agent.id, actionId: chosen.id, status: result.status, ok: result.ok },
+    "Custom API action called",
+  );
+  const unavailable: AnswerResult = {
+    answer: urdu
+      ? "معذرت، ابھی یہ معلومات حاصل نہیں ہو سکیں۔ تھوڑی دیر بعد دوبارہ کوشش کریں، یا ٹیم سے بات کرنے کا کہیں۔"
+      : "Sorry, I couldn't look that up right now. Please try again in a moment, or ask to talk to the team.",
+    grounded: false,
+    confidence: 0,
+    citations: [],
+    billable: false,
+  };
+  if (result.status === null) return unavailable;
+
+  const generated = await generateGroundedAnswer({
+    model: agent.modelName || defaultLlmModel(),
+    systemPrompt: agent.systemPrompt,
+    context: [
+      `[1] Live result from "${chosen.name}" (HTTP ${result.status})${
+        Object.keys(values).length ? ` for ${JSON.stringify(values)}` : ""
+      }`,
+      result.text || "(empty response)",
+    ].join("\n"),
+    question: conversationQuestion(question, history),
+    temperature: agent.temperature,
+    providers,
+  });
+  if (generated.status !== "answered") return unavailable;
+  void recordUsage(agent.workspaceId, "generation");
+  return {
+    answer: cleanGeneratedAnswer(generated.text),
+    grounded: true,
+    confidence: 0.9,
+    citations: [],
+    billable: true,
+  };
+}
+
 export async function replyLimitAnswer(agent: Agent): Promise<AnswerResult> {
   const handoff = await humanSupportAnswer(agent);
   return {
@@ -1542,10 +1665,19 @@ export async function answerQuestion(
 
   const intent = await conversationIntent(agent, question, history);
   if (intent === "human_handoff") {
-    return humanSupportAnswer(agent);
+    // "Book a demo with your team" reads as a request for a person, but a
+    // booking link the customer set up is the better answer. Only checked
+    // when the chatbot has actions; an explicit "a human please" picks none.
+    const acted = images.length ? null : await actionAnswer(agent, question, history);
+    return acted ?? humanSupportAnswer(agent);
   }
   if (intent === "small_talk" && !images.length) {
     return smallTalkAnswer(agent, "chat", question, history);
+  }
+
+  if (!images.length) {
+    const acted = await actionAnswer(agent, question, history);
+    if (acted) return acted;
   }
 
   const pinned = await findPinnedAnswer(agent.id, question);
@@ -1827,11 +1959,14 @@ export async function* answerQuestionStream(
         : ("knowledge" as const)
       : await conversationIntent(agent, question, history);
     if (intent === "human_handoff") {
-      return humanSupportAnswer(agent);
+      // As in answerQuestion: a configured booking link beats a handoff.
+      return (await actionAnswer(agent, question, history)) ?? humanSupportAnswer(agent);
     }
     if (intent === "small_talk") {
       return smallTalkAnswer(agent, "chat", question, history, { voice });
     }
+    const acted = await actionAnswer(agent, question, history);
+    if (acted) return acted;
     const pinned = await findPinnedAnswer(agent.id, question);
     if (pinned) {
       return {

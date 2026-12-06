@@ -331,6 +331,135 @@ SMALL_TALK`,
   return "knowledge";
 }
 
+/** An action the chatbot may take, as described to the model. */
+export type ActionOption = {
+  name: string;
+  whenToUse: string;
+  parameters: Array<{ name: string; description: string; required: boolean }>;
+};
+
+export type ActionChoice = {
+  /** The chosen action's name, or null for none. */
+  action: string | null;
+  parameters: Record<string, unknown>;
+  /** A question for the visitor when required details are missing. */
+  ask: string | null;
+};
+
+/** Reads the model's JSON verdict. Anything unusable means "no action". */
+export function parseActionChoice(raw: string | null | undefined, options: ActionOption[]): ActionChoice | null {
+  if (!raw) return null;
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const name = typeof record.action === "string" ? record.action.trim() : "";
+  const known = options.find((option) => option.name === name);
+  const parameters =
+    record.parameters && typeof record.parameters === "object" && !Array.isArray(record.parameters)
+      ? (record.parameters as Record<string, unknown>)
+      : {};
+  const ask = typeof record.ask === "string" && record.ask.trim() ? record.ask.trim().slice(0, 400) : null;
+  return { action: known ? known.name : null, parameters, ask };
+}
+
+/**
+ * Decides whether a visitor's message needs one of the chatbot's actions (an
+ * API lookup or a link), and pulls out the details the action needs. Only
+ * details the visitor actually gave are allowed; the code checks again.
+ * Returns null when no provider answers, which the caller treats as "none".
+ */
+export async function chooseAction({
+  message,
+  history = [],
+  options,
+  providers,
+}: {
+  message: string;
+  history?: IntentHistoryMessage[];
+  options: ActionOption[];
+  providers?: LlmProvider[];
+}): Promise<ActionChoice | null> {
+  if (!options.length) return null;
+  const chain = providers?.length ? providers : llmProviders();
+  const recentConversation = history
+    .slice(-6)
+    .map((entry) => `${entry.role === "user" ? "Customer" : "Assistant"}: ${entry.content.slice(0, 500)}`)
+    .join("\n");
+  const catalogue = JSON.stringify(
+    options.map((option) => ({
+      name: option.name,
+      whenToUse: option.whenToUse,
+      parameters: option.parameters,
+    })),
+  );
+  const requestBody = (chosenModel: string) =>
+    JSON.stringify({
+      model: chosenModel,
+      messages: [
+        {
+          role: "system",
+          content: `You decide whether a customer's message needs one of a website assistant's actions. Understand every language, Roman Urdu and spelling mistakes.
+
+Actions (JSON): ${catalogue}
+
+Pick an action only when the message clearly matches its "whenToUse". Ordinary questions about products, policies or how things work are NOT actions; they are answered from the website, so return NONE for them. A plain request to talk to a person is also NONE unless an action is meant for exactly that.
+
+Fill "parameters" only with values the customer actually stated in the current message or earlier in the conversation. Never guess or invent a value. If a required parameter is missing, leave it out and write "ask": one short, polite question in the customer's language asking for exactly what is missing.
+
+Reply with JSON only, no other text:
+{"action": "<action name or NONE>", "parameters": {"<name>": "<value>"}, "ask": "<question or empty>"}`,
+        },
+        {
+          role: "user",
+          content: `${recentConversation ? `Recent conversation:\n${recentConversation}\n\n` : ""}Current customer message:\n${message.slice(0, 1_500)}`,
+        },
+      ],
+      temperature: 0,
+      max_tokens: 700,
+      stream: false,
+      ...reasoningOptions(),
+    });
+
+  for (const [index, provider] of chain.entries()) {
+    const last = index === chain.length - 1;
+    try {
+      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(provider.apiKey ? { authorization: `Bearer ${provider.apiKey}` } : {}),
+        },
+        body: requestBody(provider.model),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) {
+        logger.warn({ status: response.status, provider: provider.label }, "Action choice request failed");
+        if (last || !isRetryableStatus(response.status)) return null;
+        continue;
+      }
+      const payload = (await response.json()) as ChatCompletionResponse;
+      const content = payload.choices?.[0]?.message?.content?.trim();
+      if (!content) {
+        if (last) return null;
+        continue;
+      }
+      return parseActionChoice(content, options);
+    } catch (error) {
+      logger.warn({ error, provider: provider.label }, "Action choice request threw");
+      if (last) return null;
+    }
+  }
+  return null;
+}
+
 /**
  * A short, natural reply to a message that is conversation, not a question.
  *

@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { notifyTicketReply } from "@/lib/support/notify";
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { z } from "zod";
 import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { db } from "@/lib/db/client";
@@ -11,6 +11,7 @@ import {
   tickets,
 } from "@/lib/db/schema";
 import { AppError, errorResponse, readJson } from "@/lib/http/errors";
+import { conversationTranscript, emitEvent } from "@/lib/actions/events";
 
 const schema = z.object({
   status: z.enum(["open", "resolved", "escalated"]),
@@ -30,7 +31,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ co
       readJson(request).then((value) => schema.parse(value)),
     ]);
     const [owned] = await db
-      .select({ id: conversations.id })
+      .select({ id: conversations.id, agentId: conversations.agentId, status: conversations.status })
       .from(conversations)
       .innerJoin(agents, eq(agents.id, conversations.agentId))
       .where(and(eq(conversations.id, conversationId), eq(agents.workspaceId, workspace.workspaceId)))
@@ -82,6 +83,15 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ co
     // a mail server timing out must not roll back an operator's message.
     if (input.operatorMessage) {
       await notifyTicketReply(conversationId, input.operatorMessage);
+    }
+    if (!input.operatorMessage && input.status === "resolved" && owned.status !== "resolved") {
+      after(async () =>
+        emitEvent(owned.agentId, "conversation.resolved", {
+          conversationId,
+          resolvedBy: workspace.email,
+          transcript: await conversationTranscript(conversationId),
+        }),
+      );
     }
     return NextResponse.json(
       {
