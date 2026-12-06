@@ -140,7 +140,7 @@ export default async function DashboardPage() {
           <p>Here is what your agents have handled in the last seven days.</p>
         </div>
         <Link className="app-primary-button" href="/dashboard/agents/new">
-          <Plus size={16} /> New agent
+          <Plus size={16} /> <span className="button-label">New agent</span>
         </Link>
       </div>
 
@@ -241,7 +241,7 @@ export default async function DashboardPage() {
                   <span className="agent-list-copy">
                     <b>{agent.name}</b>
                     <small>
-                      {agent.sourceCount} sources · {agent.status}
+                      {agent.sourceCount} source{Number(agent.sourceCount) === 1 ? "" : "s"} · {agent.status}
                     </small>
                   </span>
                   <span className={`status-pill status-${agent.status}`}>

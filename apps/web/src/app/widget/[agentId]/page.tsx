@@ -4,7 +4,8 @@ import { notFound } from "next/navigation";
 import { ChatPanel } from "@/components/chat/chat-panel";
 import { db } from "@/lib/db/client";
 import { resolveAvailability } from "@/lib/support/availability";
-import { agents, operatorPresence } from "@/lib/db/schema";
+import { agents, operatorPresence, workspaces } from "@/lib/db/schema";
+import { showBrandingFor } from "@/lib/billing/plan";
 
 export const metadata: Metadata = {
   title: "Support",
@@ -35,8 +36,11 @@ export default async function WidgetPage({
       showBranding: agents.showBranding,
       businessHours: agents.businessHours,
       workspaceId: agents.workspaceId,
+      workspacePlan: workspaces.plan,
+      trialEndsAt: workspaces.trialEndsAt,
     })
     .from(agents)
+    .innerJoin(workspaces, eq(workspaces.id, agents.workspaceId))
     .where(eq(agents.id, agentId))
     .limit(1);
   if (!agent || agent.status === "paused") notFound();
@@ -66,7 +70,10 @@ export default async function WidgetPage({
         helpCenterGreeting={agent.helpCenterGreeting}
         name={agent.name}
         primaryColor={agent.primaryColor}
-        showBranding={agent.showBranding}
+        showBranding={showBrandingFor(agent.showBranding, {
+          plan: agent.workspacePlan,
+          trialEndsAt: agent.trialEndsAt,
+        })}
         suggestedQuestions={agent.suggestedQuestions}
         welcomeMessage={agent.welcomeMessage}
       />

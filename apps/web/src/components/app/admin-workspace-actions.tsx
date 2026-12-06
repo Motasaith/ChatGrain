@@ -1,5 +1,7 @@
 "use client";
 
+import { plans } from "@/lib/site/pricing";
+
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -30,12 +32,15 @@ export function AdminWorkspaceActions({
   suspended,
   pageLimit,
   minRefreshHours,
+  plan,
 }: {
   workspaceId: string;
   name: string;
   suspended: boolean;
   pageLimit: number | null;
   minRefreshHours: number | null;
+  /** The stored plan; the select is shown when this is given. */
+  plan?: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -237,6 +242,23 @@ export function AdminWorkspaceActions({
     <span className="admin-workspace-actions">
       {dialog}
       {error ? <em title={error}>{error}</em> : null}
+      {plan !== undefined && plan !== "system" ? (
+        // Until online checkout exists, this is how a customer is upgraded.
+        <select
+          aria-label={`Plan for ${name}`}
+          className="admin-plan-select"
+          disabled={busy}
+          onChange={(event) => void send({ plan: event.target.value })}
+          title="Plan (a running trial still gives Scale until it ends)"
+          value={plans.some((option) => option.id === plan) ? plan : "free"}
+        >
+          {plans.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.name}
+            </option>
+          ))}
+        </select>
+      ) : null}
       <button
         disabled={busy}
         onClick={() => void setLimit()}

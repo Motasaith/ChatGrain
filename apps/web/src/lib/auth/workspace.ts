@@ -6,6 +6,7 @@ import { db } from "@/lib/db/client";
 import { memberships, users, workspaces } from "@/lib/db/schema";
 import { getCurrentIdentity } from "./session";
 import { platformRoleFor } from "./roles";
+import { trialEndDate } from "@/lib/billing/plan";
 import {
   readImpersonation,
   type ImpersonationMode,
@@ -210,6 +211,7 @@ export async function getWorkspaceContext() {
           .values({
             name: `${identity.name}'s workspace`,
             slug: stableSlug,
+            trialEndsAt: trialEndDate(),
           })
           .returning()
       )[0];

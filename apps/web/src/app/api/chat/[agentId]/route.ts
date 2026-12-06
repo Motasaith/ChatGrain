@@ -10,10 +10,16 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   answerQuestion,
+  replyLimitAnswer,
   referencesConversationImage,
 } from "@/lib/chat/answer";
 import { readAttachment } from "@/lib/chat/attachment-storage";
-import { PLAYGROUND_CHANNEL, SANDBOX_CHANNEL } from "@/lib/chat/sandbox";
+import {
+  NON_VISITOR_CHANNELS,
+  PLAYGROUND_CHANNEL,
+  SANDBOX_CHANNEL,
+} from "@/lib/chat/sandbox";
+import { replyAllowanceExhausted } from "@/lib/billing/usage";
 import { readImpersonation } from "@/lib/auth/impersonation";
 import { db } from "@/lib/db/client";
 import {
@@ -314,13 +320,19 @@ export async function POST(request: Request, context: RouteContext) {
         );
       }
     }
-    const result = await answerQuestion(
-      agent,
-      input.message,
-      history,
-      images,
-      visualSearchText,
-    );
+    // The owner testing in the dashboard is never counted or cut off; a
+    // visitor past the monthly allowance gets the contact form instead.
+    const visitor = !NON_VISITOR_CHANNELS.includes(conversation.channel);
+    const result =
+      visitor && (await replyAllowanceExhausted(agent.workspaceId))
+        ? await replyLimitAnswer(agent)
+        : await answerQuestion(
+            agent,
+            input.message,
+            history,
+            images,
+            visualSearchText,
+          );
     const latencyMs = Math.round(performance.now() - startedAt);
     const [assistantMessage] = await db
       .insert(messages)
@@ -335,6 +347,7 @@ export async function POST(request: Request, context: RouteContext) {
         action: "action" in result ? (result.action ?? null) : null,
         followUps: "followUps" in result ? (result.followUps ?? []) : [],
         grounded: result.grounded,
+        billable: visitor && result.billable !== false,
         latencyMs,
       })
       .returning();

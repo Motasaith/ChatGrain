@@ -8,6 +8,7 @@ import {
   type StartCallOptions,
 } from "@/lib/voice/client/call";
 import type { VoiceCitation } from "@/lib/voice/protocol";
+import { MarkdownMessage } from "@/components/chat/markdown";
 
 type CallTurn = {
   id: string;
@@ -210,12 +211,25 @@ export function VoiceCallOverlay({
 
       <div className="voice-call-transcript" ref={transcriptRef}>
         {turns.map((turn) => (
-          <p key={turn.id} className={`voice-turn is-${turn.role}`}>
-            <span>{turn.text}</span>
+          // Rendered, not printed. Only the first paragraph is spoken; links and
+          // lists after it are for the screen, and they have to be clickable
+          // here, during the call, where the caller is looking when the agent
+          // says "I have shared the link".
+          <div key={turn.id} className={`voice-turn is-${turn.role}`}>
+            {turn.role === "assistant" ? (
+              <div className="voice-turn-body">
+                <MarkdownMessage content={turn.text} />
+              </div>
+            ) : (
+              <span>{turn.text}</span>
+            )}
             {turn.citations?.length ? (
               <span className="voice-turn-links">
                 {turn.citations
-                  .filter((citation) => citation.url)
+                  .filter(
+                    (citation) =>
+                      citation.url && !turn.text.includes(citation.url),
+                  )
                   .slice(0, 3)
                   .map((citation) => (
                     <a
@@ -229,7 +243,7 @@ export function VoiceCallOverlay({
                   ))}
               </span>
             ) : null}
-          </p>
+          </div>
         ))}
       </div>
 

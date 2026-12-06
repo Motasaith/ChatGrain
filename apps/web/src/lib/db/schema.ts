@@ -207,6 +207,11 @@ export const workspaces = pgTable("workspaces", {
    * or taking the whole workspace away.
    */
   minRefreshHours: integer("min_refresh_hours"),
+  /**
+   * When the free trial (Scale features and limits) ends. Set on creation;
+   * null only for rows from before plans existed, which migration 0034 fills.
+   */
+  trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
   settings: jsonb("settings").$type<Record<string, unknown>>().default({}),
   ...timestamps,
 });
@@ -579,6 +584,8 @@ export const messages = pgTable(
     // second after the answer arrived.
     followUps: jsonb("follow_ups").$type<string[]>().default([]),
     grounded: boolean("grounded"),
+    /** Counted against the workspace's monthly AI replies. */
+    billable: boolean("billable"),
     latencyMs: integer("latency_ms"),
     inputTokens: integer("input_tokens"),
     outputTokens: integer("output_tokens"),
@@ -592,6 +599,10 @@ export const messages = pgTable(
       table.conversationId,
       table.createdAt,
     ),
+    // The monthly AI reply count reads only this month's billable replies.
+    index("messages_billable_created_idx")
+      .on(table.createdAt)
+      .where(sql`${table.billable} = true`),
   ],
 );
 

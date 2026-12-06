@@ -108,6 +108,7 @@ export async function WorkspacesTab({ params }: { params: AdminSearchParams }) {
                   <span className="admin-row-actions">
                     <AdminWorkspaceActions
                       minRefreshHours={workspace.minRefreshHours}
+                      plan={workspace.plan}
                       name={workspace.name}
                       pageLimit={workspace.pageLimit}
                       suspended={Boolean(workspace.suspendedAt)}

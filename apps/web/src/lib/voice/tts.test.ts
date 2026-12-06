@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SpeechChunker, parsePcmSampleRate, speakableText } from "./tts";
 
@@ -91,5 +91,60 @@ describe("withSynthesisSlot", () => {
     await Promise.all([blocker, later, first]);
     expect(order).toEqual(["first phrase", "later sentence"]);
     delete process.env.TTS_CONCURRENCY;
+  });
+});
+
+describe("Urdu speech", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("speaks Urdu script with the Urdu voice when one is configured", async () => {
+    const { voiceForText } = await import("./tts");
+    vi.stubEnv("TTS_VOICE", "en_US-lessac-medium");
+    vi.stubEnv("TTS_VOICE_UR", "ur_PK-aegis_female-medium");
+    expect(voiceForText("جی ہاں، ہم ڈیلیوری کرتے ہیں۔")).toBe(
+      "ur_PK-aegis_female-medium",
+    );
+    expect(voiceForText("Yes, we deliver.")).toBe("en_US-lessac-medium");
+    // Mostly Urdu with a brand name is still Urdu.
+    expect(voiceForText("ChatGrain کی قیمت پندرہ ڈالر ہے۔")).toBe(
+      "ur_PK-aegis_female-medium",
+    );
+  });
+
+  it("keeps the configured voice when no Urdu voice is installed", async () => {
+    const { voiceForText } = await import("./tts");
+    vi.stubEnv("TTS_VOICE", "en_US-lessac-medium");
+    vi.stubEnv("TTS_VOICE_UR", "");
+    expect(voiceForText("جی ہاں")).toBe("en_US-lessac-medium");
+  });
+
+  it("splits Urdu sentences on the Urdu full stop", async () => {
+    const { SpeechChunker } = await import("./tts");
+    const chunker = new SpeechChunker();
+    expect(chunker.push("جی ہاں۔ ہم ڈیلیوری کرتے ہیں۔ ")).toEqual([
+      "جی ہاں۔",
+      "ہم ڈیلیوری کرتے ہیں۔",
+    ]);
+  });
+});
+
+describe("the on-screen link line", () => {
+  it("is never spoken", async () => {
+    const { speakableText } = await import("./tts");
+    expect(
+      speakableText(
+        "Plans start at fifteen dollars. I have put the link on your screen.\n[Pricing](https://example.com/pricing)",
+      ),
+    ).toBe("Plans start at fifteen dollars. I have put the link on your screen.");
+    expect(speakableText("[Pricing](https://example.com/pricing)")).toBe("");
+  });
+
+  it("still keeps a link label that sits inside a sentence", async () => {
+    const { speakableText } = await import("./tts");
+    expect(
+      speakableText("See the [pricing page](https://example.com/pricing) for details."),
+    ).toBe("See the pricing page for details.");
   });
 });

@@ -88,9 +88,9 @@ const WRITTEN_ANSWER_RULES = `Where the operator's instructions do not say other
 const SPOKEN_ANSWER_RULES = `You are speaking out loud on a live phone-style call.
 
 These are defects, not style, so they hold even if the instructions above ask otherwise:
-- Plain spoken words only. No Markdown, no asterisks, no headings, no bullet lists, no numbered lists, no emoji.
+- Plain spoken words only. No Markdown, no asterisks, no headings, no bullet lists, no numbered lists, no emoji. The one exception is the link line below.
 - Never say citation markers, evidence numbers, or bracketed references out loud.
-- Never read a URL aloud. Say "I have put the link on your screen" instead.
+- Never read a URL aloud. When a page would help the caller, put it after your spoken sentences on its own last line as a Markdown link, for example [Pricing](https://example.com/pricing), using only a URL from the evidence. That line appears on the caller's screen and is never spoken. Only tell the caller you have put a link on their screen when you have added that line.
 - Expand things people say in words: say "twenty four seven", not "24/7".
 - At most two short sentences, under forty words, however detailed the
   instructions above ask answers to be. Give the single most useful fact and
@@ -101,6 +101,23 @@ These are defects, not style, so they hold even if the instructions above ask ot
 Where the operator's instructions do not say otherwise:
 - If you need something from the caller, ask one short question and stop.
 - Contractions are good. Sound natural, not formal.`;
+
+/**
+ * Added on voice calls when an Urdu voice is installed.
+ *
+ * The speech engine reads Urdu from Urdu script only. Roman Urdu ("ji haan,
+ * hum delivery karte hain") goes to the English voice, which reads it as
+ * English spelling, so a caller speaking Urdu got answers they could follow on
+ * screen but not by ear.
+ */
+const SPOKEN_URDU_RULE = `
+- If the caller speaks Urdu or Roman Urdu, reply in Urdu written in Urdu script (for example "جی ہاں، ہم ڈیلیوری کرتے ہیں۔"), never in Roman Urdu, so it can be spoken. Product names, brand names and numbers can stay as they are.`;
+
+function spokenAnswerRules() {
+  return process.env.TTS_VOICE_UR?.trim()
+    ? `${SPOKEN_ANSWER_RULES}${SPOKEN_URDU_RULE}`
+    : SPOKEN_ANSWER_RULES;
+}
 
 /**
  * Assembles the system prompt in precedence order.
@@ -116,7 +133,7 @@ Where the operator's instructions do not say otherwise:
 function answerSystemPrompt(systemPrompt: string, voice: boolean) {
   return `${systemPrompt}
 
-${voice ? SPOKEN_ANSWER_RULES : WRITTEN_ANSWER_RULES}
+${voice ? spokenAnswerRules() : WRITTEN_ANSWER_RULES}
 
 ${NON_NEGOTIABLE_RULES}
 
@@ -131,7 +148,7 @@ type ChatCompletionResponse = {
   }>;
 };
 
-export type ConversationIntent = "human_handoff" | "knowledge";
+export type ConversationIntent = "human_handoff" | "knowledge" | "small_talk";
 
 type IntentHistoryMessage = {
   role: "user" | "assistant";
@@ -180,7 +197,9 @@ export function parseConversationIntent(
   value: string | null | undefined,
 ): ConversationIntent {
   const label = value?.trim().toUpperCase().replace(/[^A-Z_]/g, "");
-  return label === "HUMAN_HANDOFF" ? "human_handoff" : "knowledge";
+  if (label === "HUMAN_HANDOFF") return "human_handoff";
+  if (label === "SMALL_TALK") return "small_talk";
+  return "knowledge";
 }
 
 export async function classifyConversationIntent({
@@ -219,6 +238,8 @@ Read through typos and phonetic spellings to the word the customer meant: "damin
 
 Return HUMAN_HANDOFF when the customer wants to talk, chat, call, email, message, contact, get a reply from, or be contacted by a real person, customer support, the website team, an administrator, an owner, staff, or an agent. Also return HUMAN_HANDOFF when they ask for direct contact details in order to reach those people.
 
+Return SMALL_TALK when the message carries no request for information: greetings, reactions and acknowledgements ("cool", "ok", "nice", "haha", "wow", "got it", "acha", "theek hai"), compliments or complaints about the chat itself, "how are you", and questions about the assistant itself ("who are you", "are you a bot", "what can you do"). A reply to a question the assistant just asked ("yes", "sure", "the second one") is NOT small talk: it continues the conversation, so return KNOWLEDGE.
+
 Return KNOWLEDGE for normal factual, technical, product, article, policy, or troubleshooting questions. Merely mentioning words such as "support", "agent", "contact", or "team" is not a handoff unless the customer is asking to communicate with a person. Use recent conversation to resolve phrases such as "connect me to them".
 
 Examples:
@@ -229,10 +250,15 @@ Examples:
 "Quiero hablar con una persona de soporte" -> HUMAN_HANDOFF
 "Does this library support Raspberry Pi 5?" -> KNOWLEDGE
 "How does customer support software work?" -> KNOWLEDGE
+"cool" -> SMALL_TALK
+"haha nice, are you a real person?" -> SMALL_TALK
+"what can you help me with" -> SMALL_TALK
+"acha theek hai" -> SMALL_TALK
 
 Return exactly one label and nothing else:
 HUMAN_HANDOFF
-KNOWLEDGE`,
+KNOWLEDGE
+SMALL_TALK`,
         },
         {
           role: "user",
@@ -301,6 +327,109 @@ KNOWLEDGE`,
     }
   }
   return "knowledge";
+}
+
+/**
+ * A short, natural reply to a message that is conversation, not a question.
+ *
+ * Before this, "cool" or "who are you?" went to retrieval, found nothing, and
+ * got the fixed "I couldn't find that in the website content" message, which
+ * reads as broken. Visitors expect an assistant to react like a person. The
+ * reply stays inside the website's scope: it may say what the assistant can
+ * help with, using only the topics supplied, and never states facts.
+ *
+ * Returns null on any failure so the caller can use a fixed reply instead.
+ */
+export async function writeSmallTalkReply({
+  message,
+  history = [],
+  agentName,
+  topics,
+  providers,
+  timeoutMs = 8_000,
+}: {
+  message: string;
+  history?: IntentHistoryMessage[];
+  agentName: string;
+  topics: string[];
+  providers?: LlmProvider[];
+  timeoutMs?: number;
+}): Promise<string | null> {
+  const chain = providers?.length ? providers : llmProviders();
+  if (!chain.length || !message.trim()) return null;
+  const covered = topics
+    .filter(Boolean)
+    .slice(0, 8)
+    .map((topic) => `- ${topic.slice(0, 120)}`)
+    .join("\n");
+  const recent = history
+    .slice(-4)
+    .map(
+      (entry) =>
+        `${entry.role === "user" ? "Visitor" : "Assistant"}: ${entry.content.slice(0, 300)}`,
+    )
+    .join("\n");
+  const requestBody = (chosenModel: string) =>
+    JSON.stringify({
+      model: chosenModel,
+      messages: [
+        {
+          role: "system",
+          content: `You are ${agentName}, the assistant on one company's website. The visitor sent a social message (a greeting, a reaction such as "cool" or "ok", thanks, or a question about you), not a request for information.
+
+Reply like a friendly, natural person would:
+- One or two short sentences. No markdown, no lists, no links.
+- React to what they actually said, using the conversation so far.
+- If they ask who you are or what you can do, say you are ${agentName}, this website's assistant, and name what you can help with, using only the topics below.
+- Never state facts, prices, advice or general knowledge about anything. You only chat and point them to what you can help with.
+- Reply in the visitor's language and script (English, Urdu, Roman Urdu or other).
+- Do not start with a greeting unless they greeted you.
+
+Topics this website covers:
+${covered || "- the website's products and services"}`,
+        },
+        {
+          role: "user",
+          content: `${recent ? `Conversation so far:\n${recent}\n\n` : ""}Visitor: ${message.slice(0, 400)}`,
+        },
+      ],
+      temperature: 0.6,
+      max_tokens: 160,
+      stream: false,
+      ...reasoningOptions(),
+    });
+  for (const [index, provider] of chain.entries()) {
+    const last = index === chain.length - 1;
+    const chosenModel = process.env.INTENT_LLM_MODEL?.trim() || provider.model;
+    try {
+      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(provider.apiKey
+            ? { authorization: `Bearer ${provider.apiKey}` }
+            : {}),
+        },
+        body: requestBody(chosenModel),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!response.ok) {
+        if (!last && isRetryableStatus(response.status)) continue;
+        return null;
+      }
+      const payload = (await response.json()) as ChatCompletionResponse;
+      const text = payload.choices?.[0]?.message?.content?.trim();
+      if (!text) {
+        if (!last) continue;
+        return null;
+      }
+      return text.replace(/^["']|["']$/g, "").slice(0, 400);
+    } catch {
+      if (!last) continue;
+      return null;
+    }
+  }
+  return null;
 }
 
 /**

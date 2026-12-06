@@ -33,6 +33,8 @@ const STATIC_LABELS: Record<string, string> = {
   "/dashboard/integrations": "Integrations",
   "/dashboard/api": "Developer API",
   "/dashboard/settings": "Settings",
+  "/dashboard/account": "Account",
+  "/dashboard/billing": "Plan and usage",
   "/dashboard/admin": "Administration",
   "/dashboard/docs": "Docs",
 };

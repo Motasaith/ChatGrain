@@ -198,6 +198,7 @@ describe("answer presentation", () => {
       "human_handoff",
     );
     expect(parseConversationIntent("KNOWLEDGE")).toBe("knowledge");
+    expect(parseConversationIntent("SMALL_TALK")).toBe("small_talk");
     expect(parseConversationIntent("I think this is a handoff")).toBe(
       "knowledge",
     );

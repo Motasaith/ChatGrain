@@ -1,11 +1,11 @@
 "use client";
 
-import { UserButton } from "@clerk/nextjs";
 import Link from "next/link";
 import { CommandPalette } from "@/components/app/command-palette";
 import { DashboardTabs } from "@/components/app/dashboard-tabs";
 import { SystemStatus } from "@/components/app/system-status";
 import { OperatorPresence } from "@/components/app/operator-presence";
+import { MobileMoreMenu, ProfileMenu } from "@/components/app/profile-menu";
 import { usePathname } from "next/navigation";
 import {
   BarChart3,
@@ -13,13 +13,13 @@ import {
   Bot,
   Boxes,
   Braces,
-  ChevronDown,
   CircleHelp,
   ContactRound,
   Inbox,
   LayoutDashboard,
   Plus,
   Plug,
+  Settings,
   Shield,
   TicketCheck,
 } from "lucide-react";
@@ -36,8 +36,26 @@ const navigation = [
 
 const buildNavigation = [
   { href: "/dashboard/actions", label: "Actions", icon: Braces },
+  { href: "/dashboard/settings", label: "Settings", icon: Settings },
+];
+
+// Platform internals: which database, which model provider, raw API routes.
+// Useful to whoever runs ChatGrain, meaningless or worse to a customer, so
+// they sit with Administration. The pages check the role too.
+const systemNavigation = [
+  { href: "/dashboard/admin", label: "Administration", icon: Shield },
   { href: "/dashboard/integrations", label: "Integrations", icon: Plug },
   { href: "/dashboard/api", label: "Developer API", icon: Boxes },
+];
+
+const mobileMoreLinks = [
+  { href: "/dashboard/leads", label: "Leads" },
+  { href: "/dashboard/tickets", label: "Tickets" },
+  { href: "/dashboard/actions", label: "Actions" },
+  { href: "/dashboard/settings", label: "Workspace settings" },
+  { href: "/dashboard/account", label: "Account" },
+  { href: "/dashboard/billing", label: "Plan and usage" },
+  { href: "/dashboard/docs", label: "Help and guides" },
 ];
 
 export function AppShell({
@@ -45,6 +63,7 @@ export function AppShell({
   identity,
   clerkEnabled,
   pendingHandoffs,
+  usageAlert,
 }: {
   children: React.ReactNode;
   identity: {
@@ -55,14 +74,9 @@ export function AppShell({
   };
   clerkEnabled: boolean;
   pendingHandoffs: number;
+  usageAlert?: { level: "warning" | "full"; message: string } | null;
 }) {
   const pathname = usePathname();
-  const initials = identity.name
-    .split(/\s+/)
-    .map((part) => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
 
   return (
     <div className="app-layout">
@@ -106,7 +120,7 @@ export function AppShell({
               ) : null}
             </Link>
           ))}
-          <span className="sidebar-section-label">Build</span>
+          <span className="sidebar-section-label">Configure</span>
           {buildNavigation.map((item) => (
             <Link
               className={
@@ -124,18 +138,21 @@ export function AppShell({
           {identity.isAdmin ? (
             <>
               <span className="sidebar-section-label">System</span>
-              <Link
-                className={
-                  pathname === "/dashboard/admin" ||
-                  pathname.startsWith("/dashboard/admin/")
-                    ? "active"
-                    : ""
-                }
-                href="/dashboard/admin"
-              >
-                <Shield size={17} />
-                Administration
-              </Link>
+              {systemNavigation.map((item) => (
+                <Link
+                  className={
+                    pathname === item.href ||
+                    pathname.startsWith(`${item.href}/`)
+                      ? "active"
+                      : ""
+                  }
+                  key={item.href}
+                  href={item.href}
+                >
+                  <item.icon size={17} />
+                  {item.label}
+                </Link>
+              ))}
             </>
           ) : null}
         </nav>
@@ -148,24 +165,10 @@ export function AppShell({
             that lies. The real figures are on the admin dashboard, which does
             read them. */}
 
-        <div className="sidebar-profile">
-          {clerkEnabled ? (
-            <UserButton
-              appearance={{
-                elements: {
-                  avatarBox: "clerk-sidebar-avatar",
-                },
-              }}
-            />
-          ) : (
-            <span className="profile-avatar">{initials}</span>
-          )}
-          <span>
-            <b>{identity.name}</b>
-            <small>{identity.email}</small>
-          </span>
-          <ChevronDown size={14} />
-        </div>
+        <ProfileMenu
+          identity={{ name: identity.name, email: identity.email }}
+          clerkEnabled={clerkEnabled}
+        />
       </aside>
 
       <div className="app-main">
@@ -185,20 +188,31 @@ export function AppShell({
             <Link href="/dashboard/docs" aria-label="Documentation">
               <CircleHelp size={18} />
             </Link>
-            <SystemStatus />
+            {/* Lists the platform's own services; a customer can do nothing
+                with "worker: stale" except worry. */}
+            {identity.isAdmin ? <SystemStatus /> : null}
             <Link className="header-build-button" href="/dashboard/agents/new">
               <Plus size={15} />
-              New agent
+              <span className="button-label">New agent</span>
             </Link>
           </div>
         </header>
         <OperatorPresence />
         <DashboardTabs />
+        {usageAlert && pathname !== "/dashboard/billing" ? (
+          <div
+            className={`usage-banner${usageAlert.level === "full" ? " is-full" : ""}`}
+            role="status"
+          >
+            <span>{usageAlert.message}</span>
+            <Link href="/dashboard/billing">See plan and usage</Link>
+          </div>
+        ) : null}
         <div className="app-page">{children}</div>
       </div>
 
       <nav className="mobile-app-nav" aria-label="Mobile navigation">
-        {navigation.slice(0, 5).map((item) => (
+        {navigation.slice(0, 4).map((item) => (
           <Link
             className={
               pathname === item.href ||
@@ -213,6 +227,14 @@ export function AppShell({
             <span>{item.label}</span>
           </Link>
         ))}
+        <MobileMoreMenu
+          clerkEnabled={clerkEnabled}
+          active={mobileMoreLinks.some(
+            (link) =>
+              pathname === link.href || pathname.startsWith(`${link.href}/`),
+          )}
+          links={mobileMoreLinks}
+        />
       </nav>
     </div>
   );

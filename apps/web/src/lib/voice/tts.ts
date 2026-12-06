@@ -211,10 +211,18 @@ async function loadKokoro() {
  * citations and "asterisk asterisk" for bold text.
  */
 export function speakableText(value: string) {
+  const urdu = isUrduScript(value);
   return (
     value
       // Fenced code is unspeakable; drop it rather than reading symbols.
       .replace(/```[\s\S]*?```/g, " ")
+      // A line that is only links is the on-screen link line the voice prompt
+      // asks for. It is for the eyes; reading its labels out sounds like the
+      // agent trailing off into a list of page names.
+      .replace(
+        /^[ \t]*(?:[-*][ \t]*)?(?:(?:\[[^\]\n]+\]\([^)\s]+\)|https?:\/\/\S+)[ \t,]*)+$/gm,
+        "",
+      )
       .replace(/`([^`]+)`/g, "$1")
       // Markdown links: keep the label, drop the URL.
       .replace(/\[([^\]]+)\]\((?:[^)]+)\)/g, "$1")
@@ -228,18 +236,45 @@ export function speakableText(value: string) {
       .replace(/^\s*\d+\.\s+/gm, "")
       .replace(/^\s*>\s?/gm, "")
       // Bare URLs read terribly; name the destination instead.
-      .replace(/https?:\/\/\S+/g, "the link on screen")
+      .replace(
+        /https?:\/\/\S+/g,
+        urdu ? "سکرین پر دیا گیا لنک" : "the link on screen",
+      )
       .replace(/[ \t]+/g, " ")
       // Stripping inline markup can leave a gap before punctuation, which
       // speech engines render as an audible stumble.
-      .replace(/ +([,.;:!?])/g, "$1")
+      .replace(/ +([,.;:!?،۔؟])/g, "$1")
       .replace(/\n{2,}/g, "\n")
       .trim()
   );
 }
 
 /** Sentence terminator followed by whitespace, or a hard line break. */
-const SENTENCE_BOUNDARY = /([.!?…])(\s+)|(\n+)/;
+const SENTENCE_BOUNDARY = /([.!?…۔؟])(\s+)|(\n+)/;
+
+/** Mostly Arabic-script letters: Urdu (or Arabic/Persian) text. */
+export function isUrduScript(value: string) {
+  const arabic =
+    value.match(/[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]/g)
+      ?.length ?? 0;
+  if (!arabic) return false;
+  const latin = value.match(/[A-Za-z]/g)?.length ?? 0;
+  return arabic >= latin;
+}
+
+/**
+ * The voice to speak a chunk with.
+ *
+ * TTS_VOICE_UR names a voice for Urdu-script text (on the Piper server,
+ * "ur_PK-aegis_female-medium" or "ur_PK-fasih-medium"). The English voice
+ * cannot read Urdu script, which is why calls understood Urdu but never
+ * answered in it out loud.
+ */
+export function voiceForText(value: string) {
+  const urdu = process.env.TTS_VOICE_UR?.trim();
+  if (urdu && isUrduScript(value)) return urdu;
+  return process.env.TTS_VOICE?.trim() || "alloy";
+}
 
 /** Abbreviations that must not be mistaken for a sentence end. */
 const ABBREVIATION = /(?:^|\s)(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|e\.g|i\.e|approx|fig|no)\.$/i;
@@ -309,7 +344,12 @@ export class SpeechChunker {
     // thousand rupees." costs two seconds before the caller hears anything,
     // where "Yes, we have several earbuds," costs one.
     if (this.released === 0) {
-      const comma = this.buffer.indexOf(", ", 18);
+      // "،" is the Urdu comma.
+      const commas = [
+        this.buffer.indexOf(", ", 18),
+        this.buffer.indexOf("، ", 18),
+      ].filter((index) => index !== -1);
+      const comma = commas.length ? Math.min(...commas) : -1;
       if (comma !== -1 && comma < this.maxChunkChars) {
         const candidate = this.buffer.slice(0, comma + 1).trim();
         this.buffer = this.buffer.slice(comma + 1);
@@ -424,7 +464,7 @@ export async function* synthesizeSpeech(
       },
       body: JSON.stringify({
         model: process.env.TTS_MODEL?.trim() || "tts-1",
-        voice: process.env.TTS_VOICE?.trim() || "alloy",
+        voice: voiceForText(spoken),
         speed: Number(process.env.TTS_SPEED?.trim()) || 1,
         response_format: "pcm",
         input: spoken,

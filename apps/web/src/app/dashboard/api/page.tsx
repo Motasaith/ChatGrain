@@ -1,3 +1,5 @@
+import { notFound } from "next/navigation";
+import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { Braces, Code2, KeyRound, ShieldCheck } from "lucide-react";
 import { publicOrigin } from "@/lib/http/public-origin";
 
@@ -6,7 +8,11 @@ import { publicOrigin } from "@/lib/http/public-origin";
 // https://example.com//embed.js.
 const appUrl = publicOrigin();
 
-export default function ApiPage() {
+export default async function ApiPage() {
+  // Platform internals. The sidebar only shows this to administrators; this
+  // stops a customer who has the URL.
+  const context = await getWorkspaceContext();
+  if (!context.isAdmin) notFound();
   const chat = `curl -X POST ${appUrl}/api/chat/AGENT_ID \\\n  -H "Content-Type: application/json" \\\n  -d '{"sessionId":"your-stable-session-id","message":"How do I get started?"}'`;
   const embed = `<script src="${appUrl}/embed.js" data-agent-id="AGENT_ID" async></script>`;
   return (

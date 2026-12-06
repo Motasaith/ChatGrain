@@ -4,6 +4,23 @@ import { db } from "@/lib/db/client";
 import { llmProviders } from "@/lib/llm/providers";
 import { APP_VERSION } from "@/lib/version";
 import { systemState } from "@/lib/db/schema";
+import { getCurrentIdentity } from "@/lib/auth/session";
+import { platformRoleFor } from "@/lib/auth/roles";
+
+/**
+ * Whether the caller is a signed-in platform administrator.
+ *
+ * Uptime checks and the deploy script only need the status code, so everyone
+ * else gets up or down and nothing about which providers sit behind it.
+ */
+async function callerIsAdmin() {
+  try {
+    const identity = await getCurrentIdentity();
+    return (await platformRoleFor(identity.email)) !== "member";
+  } catch {
+    return false;
+  }
+}
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +52,12 @@ export async function GET() {
     providerLabels = llmProviders().map((provider) => provider.label);
   } catch {
     providerLabels = [];
+  }
+  if (!(await callerIsAdmin())) {
+    return NextResponse.json(
+      { ok, timestamp: new Date().toISOString() },
+      { status: ok ? 200 : 503 },
+    );
   }
   return NextResponse.json(
     {

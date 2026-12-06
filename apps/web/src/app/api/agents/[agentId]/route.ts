@@ -1,10 +1,11 @@
 import { and, eq } from "drizzle-orm";
 import { encryptSecret } from "@/lib/security/secrets";
 import { NextResponse } from "next/server";
+import { planAllowsBrandingRemoval } from "@/lib/billing/plan";
 import { z } from "zod";
 import { requireAgent } from "@/lib/agents/access";
 import { db } from "@/lib/db/client";
-import { agents, sources } from "@/lib/db/schema";
+import { agents, sources, workspaces } from "@/lib/db/schema";
 import { AppError, errorResponse, readJson } from "@/lib/http/errors";
 import { recordAudit } from "@/lib/observability/audit";
 
@@ -86,10 +87,23 @@ export async function PATCH(request: Request, context: RouteContext) {
     // spread, which would store it in plaintext.
     const values = { ...input };
     delete values.llmApiKey;
-    if (input.showBranding !== undefined && !workspace.isAdmin) {
+    // Which model answers, and through whose endpoint, is part of running the
+    // service. Dropped rather than refused, so an older dashboard tab that
+    // still sends them can save everything else.
+    const engineLocked = !workspace.isAdmin;
+    if (engineLocked) {
+      delete values.llmBaseUrl;
+      delete values.modelProvider;
+      delete values.modelName;
+    }
+    if (
+      input.showBranding === false &&
+      !workspace.isAdmin &&
+      !(await brandingRemovalAllowed(workspace.workspaceId))
+    ) {
       throw new AppError(
-        "ADMIN_REQUIRED",
-        "Only a ChatGrain administrator can change widget branding.",
+        "PLAN_LIMIT_BRANDING",
+        "Removing \"Powered by ChatGrain\" is included in the Scale plan. Upgrade to turn it off.",
         403,
       );
     }
@@ -100,7 +114,7 @@ export async function PATCH(request: Request, context: RouteContext) {
         // Encrypted on the way in and dropped from the response, so a
         // customer's key is never readable once saved - not by the dashboard,
         // not by a database dump.
-        ...(input.llmApiKey === undefined
+        ...(input.llmApiKey === undefined || engineLocked
           ? {}
           : {
               llmApiKeyEncrypted: input.llmApiKey
@@ -156,4 +170,13 @@ export async function DELETE(_: Request, context: RouteContext) {
   } catch (error) {
     return errorResponse(error, requestId);
   }
+}
+
+async function brandingRemovalAllowed(workspaceId: string) {
+  const [row] = await db
+    .select({ plan: workspaces.plan, trialEndsAt: workspaces.trialEndsAt })
+    .from(workspaces)
+    .where(eq(workspaces.id, workspaceId))
+    .limit(1);
+  return row ? planAllowsBrandingRemoval(row) : false;
 }
