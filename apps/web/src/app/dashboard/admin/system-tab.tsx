@@ -13,7 +13,7 @@ import { formatBytes, formatDate, loadSentryIssues } from "./shared";
 import { AdminPanel, When } from "./ui";
 
 type RetentionRow = {
-  kind: "auditLogs" | "systemLogs" | "sessionSnapshots" | "inactiveUsers";
+  kind: "auditLogs" | "systemLogs" | "answerTraces" | "sessionSnapshots" | "inactiveUsers";
   total: number;
   due: number;
   oldest: string | null;
@@ -33,6 +33,11 @@ async function loadRetention() {
         count(*) filter (where created_at < now() - make_interval(days => ${policy.systemLogs}))::int,
         min(created_at), null
       from system_logs
+      union all
+      select 'answerTraces', count(*)::int,
+        count(*) filter (where created_at < now() - make_interval(days => ${policy.answerTraces}))::int,
+        min(created_at), null
+      from answer_traces
       union all
       select 'sessionSnapshots', count(*) filter (where status <> 'expired')::int,
         count(*) filter (where status <> 'expired'
@@ -57,6 +62,7 @@ async function loadRetention() {
 const RETENTION_LABELS: Record<RetentionRow["kind"], { label: string; unit: string; action: string; env: string }> = {
   auditLogs: { label: "Audit trail", unit: "events", action: "deleted", env: "AUDIT_LOG_RETENTION_DAYS" },
   systemLogs: { label: "Operational logs", unit: "entries", action: "deleted", env: "SYSTEM_LOG_RETENTION_DAYS" },
+  answerTraces: { label: "Answer traces", unit: "traces", action: "deleted (the replies stay)", env: "ANSWER_TRACE_RETENTION_DAYS" },
   sessionSnapshots: {
     label: "Session restore points",
     unit: "snapshots",

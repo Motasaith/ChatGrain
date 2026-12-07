@@ -10,6 +10,13 @@ import {
 import { db } from "@/lib/db/client";
 import { conversations, messages } from "@/lib/db/schema";
 import { logger } from "@/lib/observability/logger";
+import { saveAnswerTrace } from "@/lib/observability/answer-trace-store";
+import {
+  currentRequestId,
+  currentTrace,
+  newAnswerTrace,
+  runWithRequestContext,
+} from "@/lib/observability/request-context";
 import { recordUsage } from "@/lib/usage/record";
 import { replyAllowanceExhausted } from "@/lib/billing/usage";
 import { pcmDurationMs } from "@/lib/voice/audio";
@@ -207,7 +214,12 @@ export class VoiceSession {
     const id = this.nextTurnId;
     this.nextTurnId += 1;
     const abort = new AbortController();
-    const done = this.executeTurn(id, abort.signal, input).catch((error) => {
+    // One request context per spoken turn, as the HTTP chat route has per
+    // message, so voice answers are traced and their log lines grouped too.
+    const done = runWithRequestContext(
+      { requestId: crypto.randomUUID(), trace: newAnswerTrace() },
+      () => this.executeTurn(id, abort.signal, input),
+    ).catch((error) => {
       if (!abort.signal.aborted) {
         logger.warn({ error, turnId: id }, "Voice turn failed");
         this.deps.send({
@@ -385,15 +397,28 @@ export class VoiceSession {
       answerCitations: typeof citations,
     ) => {
       persisted = true;
-      await db.insert(messages).values({
-        conversationId: this.deps.conversationId,
-        role: "assistant",
-        content,
-        citations: answerCitations,
-        grounded: wasGrounded,
-        billable,
-        latencyMs: Date.now() - startedAt,
-      });
+      const latencyMs = Date.now() - startedAt;
+      const [saved] = await db
+        .insert(messages)
+        .values({
+          conversationId: this.deps.conversationId,
+          role: "assistant",
+          content,
+          citations: answerCitations,
+          grounded: wasGrounded,
+          billable,
+          latencyMs,
+        })
+        .returning({ id: messages.id });
+      if (saved) {
+        void saveAnswerTrace({
+          messageId: saved.id,
+          agentId: this.deps.agent.id,
+          requestId: currentRequestId(),
+          trace: currentTrace(),
+          latencyMs,
+        });
+      }
       await db
         .update(conversations)
         .set({

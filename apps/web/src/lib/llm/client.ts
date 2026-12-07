@@ -1,11 +1,58 @@
 import { logger } from "@/lib/observability/logger";
 import {
+  markLastLlmCallEmpty,
+  traceAnswer,
+  traceLlmCall,
+  type LlmStep,
+} from "@/lib/observability/request-context";
+import {
   DEFAULT_LLM_MODEL,
   isRetryableStatus,
   llmProviders,
   type LlmProvider,
   currentLlmOverrides,
 } from "./providers";
+
+/**
+ * One chat-completions request, timed and recorded on the answer trace.
+ *
+ * Every model call goes through here so the trace can say which provider and
+ * model each step used, and which ones failed on the way: the main model
+ * timing out and the backup answering is otherwise invisible, yet it is the
+ * likeliest reason the same question gets a different answer.
+ */
+async function completionRequest(
+  step: LlmStep,
+  provider: LlmProvider,
+  model: string,
+  attempt: number,
+  init: RequestInit,
+) {
+  const startedAt = performance.now();
+  try {
+    const response = await fetch(`${provider.baseUrl}/chat/completions`, init);
+    traceLlmCall({
+      step,
+      provider: provider.label,
+      model,
+      attempt,
+      outcome: response.ok ? "ok" : "http_error",
+      status: response.status,
+      ms: performance.now() - startedAt,
+    });
+    return response;
+  } catch (error) {
+    traceLlmCall({
+      step,
+      provider: provider.label,
+      model,
+      attempt,
+      outcome: "error",
+      ms: performance.now() - startedAt,
+    });
+    throw error;
+  }
+}
 
 type GenerateAnswerInput = {
   model?: string | null;
@@ -294,7 +341,7 @@ SMALL_TALK`,
     // 400 that would fall through to KNOWLEDGE.
     const chosenModel = process.env.INTENT_LLM_MODEL?.trim() || provider.model;
     try {
-      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const response = await completionRequest("intent", provider, chosenModel, index, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -440,7 +487,7 @@ Reply with JSON only, no other text:
   for (const [index, provider] of chain.entries()) {
     const last = index === chain.length - 1;
     try {
-      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const response = await completionRequest("action", provider, provider.model, index, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -562,7 +609,7 @@ ${covered || "- the website's products and services"}`,
     const last = index === chain.length - 1;
     const chosenModel = process.env.INTENT_LLM_MODEL?.trim() || provider.model;
     try {
-      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const response = await completionRequest("small_talk", provider, chosenModel, index, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -657,7 +704,7 @@ Return the query alone on one line. No quotes, no explanation, no label.`,
     const chosenModel =
       process.env.INTENT_LLM_MODEL?.trim() || provider.model;
     try {
-      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const response = await completionRequest("rewrite", provider, chosenModel, index, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -794,7 +841,7 @@ Reply with only a JSON array of passage numbers, for example [4, 1]. No other te
     const last = index === chain.length - 1;
     const chosenModel = process.env.EVIDENCE_LLM_MODEL?.trim() || provider.model;
     try {
-      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const response = await completionRequest("selection", provider, chosenModel, index, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -819,6 +866,7 @@ Reply with only a JSON array of passage numbers, for example [4, 1]. No other te
         candidates.length,
       );
       if (picked) return picked.slice(0, maxPicks);
+      markLastLlmCallEmpty("selection");
       if (last) return null;
     } catch (error) {
       logger.warn(
@@ -889,7 +937,7 @@ labels such as "title" or "keywords". Return one plain-text line only.`,
     const last = index === chain.length - 1;
     const chosenModel = modelFor(provider, visionModel);
     try {
-      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const response = await completionRequest("vision", provider, chosenModel, index, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -1060,7 +1108,7 @@ Customer question: ${question}`,
     const chosenModel = modelFor(provider, model);
     const last = index === chain.length - 1;
     try {
-      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const response = await completionRequest("answer", provider, chosenModel, index, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -1088,13 +1136,19 @@ Customer question: ${question}`,
       if (!answer) {
         // An empty completion is a provider problem, not a refusal; the
         // sentinel is how a model declines, and that must not be retried.
+        markLastLlmCallEmpty("answer");
         if (last) return { status: "unavailable" };
         continue;
       }
+      const answeredBy = { provider: provider.label, model: chosenModel, attempt: index };
       // "The evidence does not answer this" is a verdict, not a failure, and
       // the two need different handling: a verdict means say so, a failure
       // means fall back to whatever the retrieved text can support.
-      if (answer.includes("NOT_ENOUGH_EVIDENCE")) return { status: "declined" };
+      if (answer.includes("NOT_ENOUGH_EVIDENCE")) {
+        traceAnswer({ answeredBy });
+        return { status: "declined" };
+      }
+      traceAnswer({ answeredBy });
       return { status: "answered", text: answer };
     } catch (error) {
       // Timeouts and DNS failures never reach the status check above.
@@ -1155,10 +1209,11 @@ export async function* streamGroundedAnswer({
   );
 
   let response: Response | undefined;
+  let answeredBy: { provider: string; model: string; attempt: number } | undefined;
   for (const [index, provider] of chain.entries()) {
     const last = index === chain.length - 1;
     try {
-      const attempt = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const attempt = await completionRequest("answer", provider, modelFor(provider, model), index, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -1192,6 +1247,7 @@ Customer question: ${question}`,
       });
       if (attempt.ok && attempt.body) {
         response = attempt;
+        answeredBy = { provider: provider.label, model: modelFor(provider, model), attempt: index };
         break;
       }
       logger.warn(
@@ -1220,6 +1276,7 @@ Customer question: ${question}`,
   for await (const delta of readCompletionDeltas(response.body, signal)) {
     full += delta;
     if (full.includes("NOT_ENOUGH_EVIDENCE")) {
+      traceAnswer({ answeredBy });
       yield { type: "insufficient", reason: "declined" };
       return;
     }
@@ -1234,9 +1291,11 @@ Customer question: ${question}`,
 
   const answer = full.trim();
   if (!answer) {
+    markLastLlmCallEmpty("answer");
     yield { type: "insufficient", reason: "failed" };
     return;
   }
+  traceAnswer({ answeredBy });
   if (emitted < full.length) {
     yield { type: "delta", text: full.slice(emitted) };
   }
@@ -1382,7 +1441,7 @@ ${covered || "- (none listed; just ask what they would like to know about this w
     const last = index === chain.length - 1;
     const chosenModel = process.env.INTENT_LLM_MODEL?.trim() || provider.model;
     try {
-      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const response = await completionRequest("decline", provider, chosenModel, index, {
         method: "POST",
         headers: {
           "content-type": "application/json",

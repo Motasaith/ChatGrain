@@ -25,3 +25,6 @@ test/server.test.mjs
 # Operating-system files
 .DS_Store
 Thumbs.db
+
+# Written by the deploy: the commit the server is running
+apps/web/REVISION

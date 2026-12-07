@@ -4,6 +4,7 @@ import { db } from "@/lib/db/client";
 import {
   adminSessions,
   agents,
+  answerTraces,
   auditLogs,
   memberships,
   systemLogs,
@@ -25,6 +26,7 @@ type CleanupResult = {
   expiredSystemLogs: number;
   deletedAuditLogs: number;
   deletedSystemLogs: number;
+  deletedAnswerTraces: number;
   expiredSnapshots: number;
   prunedSnapshots: number;
   candidates: Array<{ id: string; email: string; lastSeenAt: string }>;
@@ -53,6 +55,7 @@ export function retentionPolicy() {
     inactiveUsers: retentionDays(),
     auditLogs: daysFrom("AUDIT_LOG_RETENTION_DAYS", 180),
     systemLogs: daysFrom("SYSTEM_LOG_RETENTION_DAYS", 30),
+    answerTraces: daysFrom("ANSWER_TRACE_RETENTION_DAYS", 30),
     sessionSnapshots: daysFrom("ADMIN_SESSION_SNAPSHOT_RETENTION_DAYS", 90),
   };
 }
@@ -145,6 +148,7 @@ export async function cleanupInactiveUsers({
     expiredSystemLogs: 0,
     deletedAuditLogs: 0,
     deletedSystemLogs: 0,
+    deletedAnswerTraces: 0,
     expiredSnapshots: 0,
     prunedSnapshots: 0,
     candidates: candidates.slice(0, 50).map((user) => ({
@@ -157,6 +161,7 @@ export async function cleanupInactiveUsers({
   const daysAgo = (value: number) => new Date(Date.now() - value * 24 * 60 * 60 * 1000);
   const auditCutoff = daysAgo(policy.auditLogs);
   const systemLogCutoff = daysAgo(policy.systemLogs);
+  const answerTraceCutoff = daysAgo(policy.answerTraces);
   const snapshotCutoff = daysAgo(policy.sessionSnapshots);
   const [expiredAudit, expiredSystem, expiredSnapshots] = await Promise.all([
     db
@@ -219,6 +224,12 @@ export async function cleanupInactiveUsers({
         .delete(systemLogs)
         .where(lt(systemLogs.createdAt, systemLogCutoff))
         .returning({ id: systemLogs.id })
+    ).length;
+    result.deletedAnswerTraces = (
+      await tx
+        .delete(answerTraces)
+        .where(lt(answerTraces.createdAt, answerTraceCutoff))
+        .returning({ id: answerTraces.messageId })
     ).length;
     result.prunedSnapshots = (
       await tx
