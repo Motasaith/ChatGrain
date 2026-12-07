@@ -15,10 +15,12 @@ import {
   describeImagesForSearch,
   generateGroundedAnswer,
   rewriteSearchQuery,
+  selectEvidence,
   writeDecline,
   writeSmallTalkReply,
   streamGroundedAnswer,
 } from "@/lib/llm/client";
+import { cleanPageTitle, siteNameFromTitles } from "@/lib/rag/title";
 import { suggestFollowUps } from "@/lib/chat/follow-ups";
 import { recordUsage } from "@/lib/usage/record";
 import { providersForAgent } from "@/lib/llm/providers";
@@ -564,13 +566,63 @@ function assistantTopics(agent: Agent) {
     .filter((topic): topic is string => Boolean(topic));
 }
 
+type SiteIdentity = { at: number; siteName: string | null; pages: string[] };
+const identityCache = new Map<string, SiteIdentity>();
+
+/** Pages that say nothing about what a site offers. */
+const UNINFORMATIVE_PAGE =
+  /\b(?:privacy|terms|cookies?|my account|log ?in|sign ?(?:in|up)|register|cart|checkout|404|not found|sitemap|archives?)\b/i;
+
+/**
+ * The website's own name and its main pages, read from the indexed titles.
+ *
+ * With no persona name and no description set, "who are you?" was answered
+ * with "this website's assistant ... our products and services", which tells
+ * a visitor nothing. Cached for ten minutes per chatbot.
+ */
+async function siteIdentity(agentId: string): Promise<SiteIdentity> {
+  const cached = identityCache.get(agentId);
+  if (cached && Date.now() - cached.at < 10 * 60_000) return cached;
+  let rows: Array<{ title: string }> = [];
+  try {
+    rows = [
+      ...(await db.execute<{ title: string }>(sql`
+        select d.title
+        from documents d join sources s on s.id = d.source_id
+        where s.agent_id = ${agentId} and d.title <> ''
+        order by length(coalesce(d.canonical_url, '')) asc, d.title asc
+        limit 200
+      `)),
+    ];
+  } catch (error) {
+    logger.warn({ error }, "Could not read the site's titles for its name");
+  }
+  const siteName = siteNameFromTitles(rows.map((row) => row.title));
+  const pages = [
+    ...new Set(
+      rows
+        .map((row) => cleanPageTitle(row.title))
+        .filter(
+          (title) =>
+            title.length >= 3 &&
+            title.length <= 60 &&
+            !UNINFORMATIVE_PAGE.test(title) &&
+            title.toLowerCase() !== siteName?.toLowerCase(),
+        ),
+    ),
+  ].slice(0, 8);
+  const entry = { at: Date.now(), siteName, pages };
+  identityCache.set(agentId, entry);
+  return entry;
+}
+
 /**
  * The fixed replies in Urdu, for a message written (or spoken) in Urdu script.
  * On a call the English ones went to the English voice; in a chat they read as
  * not having understood. Worded without a gendered verb, since the voice and
  * the operator may be either.
  */
-function urduSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question: string) {
+function urduSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question: string, siteName?: string | null) {
   if (kind === "greeting") {
     const opening = /سلام/.test(question) ? "وعلیکم السلام!" : "جی، خوش آمدید!";
     return `${opening} آپ کو کس چیز کے بارے میں جاننا ہے؟`;
@@ -579,9 +631,10 @@ function urduSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question: s
   if (kind === "farewell") return "آنے کا شکریہ۔ جب بھی ضرورت ہو، دوبارہ پوچھیے۔ اللہ حافظ۔";
   if (kind === "about_assistant") {
     const name = visitorFacingName(agent.name);
+    const site = siteName ? `${siteName} کی ویب سائٹ` : "اس ویب سائٹ";
     return name
-      ? `میں ${name} ہوں، اس ویب سائٹ کا اسسٹنٹ۔ اس کے بارے میں جو بھی پوچھنا ہو، پوچھیے۔`
-      : "میں اس ویب سائٹ کا اسسٹنٹ ہوں۔ اس کے بارے میں جو بھی پوچھنا ہو، پوچھیے۔";
+      ? `میں ${name} ہوں، ${site} کا اسسٹنٹ۔ اس کے بارے میں جو بھی پوچھنا ہو، پوچھیے۔`
+      : `میں ${site} کا اسسٹنٹ ہوں۔ اس کے بارے میں جو بھی پوچھنا ہو، پوچھیے۔`;
   }
   return "جی بہتر۔ کچھ اور جاننا ہو تو بتائیے۔";
 }
@@ -610,9 +663,14 @@ function languageReply(question: string) {
   return "Yes. I can reply in English, Urdu and other languages: write in whichever you prefer and I'll answer in the same.";
 }
 
-function fixedSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question = "") {
+function fixedSocialReply(
+  agent: Agent,
+  kind: SmallTalkKind | "chat",
+  question = "",
+  siteName: string | null = null,
+) {
   if (kind === "about_assistant" && isLanguageQuestion(question)) return languageReply(question);
-  if (isUrduScript(question)) return urduSocialReply(agent, kind, question);
+  if (isUrduScript(question)) return urduSocialReply(agent, kind, question, siteName);
   if (kind === "greeting") return agent.welcomeMessage;
   if (kind === "thanks") {
     return "Happy to help. Is there anything else you would like to know?";
@@ -622,7 +680,7 @@ function fixedSocialReply(agent: Agent, kind: SmallTalkKind | "chat", question =
   }
   if (kind === "about_assistant") {
     const name = visitorFacingName(agent.name);
-    return `I'm ${name ? `${name}, ` : ""}the assistant on this website. Ask me anything about what it offers and I'll point you to the right place.`;
+    return `I'm ${name ? `${name}, ` : ""}the assistant ${siteName ? `for ${siteName}` : "on this website"}. Ask me anything about what it offers and I'll point you to the right place.`;
   }
   return "Glad to hear it. Anything else I can help you with?";
 }
@@ -643,9 +701,12 @@ async function smallTalkAnswer(
   history: AnswerHistoryMessage[] = [],
   { voice = false }: { voice?: boolean } = {},
 ): Promise<AnswerResult> {
-  let answer = fixedSocialReply(agent, kind, question);
+  const needsIdentity = kind === "about_assistant" || kind === "acknowledgement" || kind === "chat";
+  const identity = needsIdentity ? await siteIdentity(agent.id) : null;
+  let answer = fixedSocialReply(agent, kind, question, identity?.siteName ?? null);
   const languageQuestion = kind === "about_assistant" && isLanguageQuestion(question);
   if (!languageQuestion && (kind === "acknowledgement" || kind === "about_assistant" || kind === "chat")) {
+    const operatorTopics = assistantTopics(agent);
     const written = await writeSmallTalkReply({
       message: question,
       history: afterLastHandoff(history).map(({ role, content }) => ({
@@ -653,7 +714,10 @@ async function smallTalkAnswer(
         content,
       })),
       agentName: visitorFacingName(agent.name) ?? undefined,
-      topics: assistantTopics(agent),
+      siteName: identity?.siteName ?? undefined,
+      // The operator's own words first; the site's main pages when they
+      // wrote none, which beats "our products and services".
+      topics: operatorTopics.length ? operatorTopics : identity?.pages ?? [],
       timeoutMs: voice ? 5_000 : 8_000,
       voice,
       providers: providersForAgent({
@@ -713,7 +777,10 @@ async function conversationIntent(
   // "List all tools" came back as small talk - read as "what can you do" -
   // and the visitor got "Glad to hear it". A message that opens by asking for
   // something is a request, whatever the classifier thought.
-  if (intent === "small_talk" && REQUEST_OPENING.test(question.trim())) {
+  if (
+    intent === "small_talk" &&
+    (REQUEST_OPENING.test(question.trim()) || BUSINESS_QUESTION.test(question))
+  ) {
     return "knowledge" as const;
   }
   return intent;
@@ -721,6 +788,15 @@ async function conversationIntent(
 
 const REQUEST_OPENING =
   /^(?:(?:please|pls|can you|could you)\s+)?(?:list|show|give|send|find|compare|explain|recommend|suggest|tell me about|share)\b/i;
+
+/**
+ * "Can you teach in Urdu?" asks whether the business offers lessons in Urdu.
+ * The classifier read "you" as the chat assistant and the visitor was told
+ * "Sure, I can chat with you in Urdu!". A question about what is taught,
+ * sold, delivered or offered is about the business, whoever "you" is.
+ */
+export const BUSINESS_QUESTION =
+  /\b(?:teach(?:es|ing)?|lessons?|classes|courses?|instructors?|trainers?|deliver(?:y|ies)?|ship(?:ping)?|sell|offer|provide|stock|open|hours|prices?|cost|fees?|book(?:ing)?|appointments?|refunds?)\b/i;
 
 function contactPageScore(hit: RetrievalHit) {
   let pathname = "";
@@ -1385,7 +1461,13 @@ export function pageLanguageOf(hits: RetrievalHit[]) {
 const COMMON_PHRASINGS: Array<[RegExp, string]> = [
   [/\b(?:past|previous|recent|your|sample|samples of)\s+(?:work|projects?|clients?)\b|\bcase stud(?:y|ies)\b|\bwork samples?\b|\bwhat have you (?:built|made|done)\b/i, "portfolio projects case studies"],
   [/\b(?:money back|get (?:my|a) refund|return (?:it|this|my)|cancel(?:lation)? polic)/i, "refund returns cancellation policy"],
-  [/\b(?:opening|business|office|working)\s+(?:hours|times?)\b|\bwhen (?:are|is) (?:you|it|the shop|the office) open\b|\btimings?\b/i, "opening hours timings"],
+  // Sites write "Office Hours: Mon-Sun 7am to 7pm"; visitors ask for opening
+  // hours, or whether you are open on Sunday, and matched neither word.
+  [/\b(?:opening|business|office|working)\s+(?:hours|times?)\b|\bwhen (?:are|is) (?:you|it|the shop|the office) open\b|\btimings?\b|\b(?:are|is) (?:you|it|the (?:shop|office|school|store))\s+open\b|\bopen (?:on|at|during|over)?\s*(?:the )?(?:sundays?|saturdays?|weekends?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|holidays?|today|tomorrow|tonight|late|early)\b|\bwhat time do you (?:open|close)\b|\bclosing time\b|\b(?:at|before|after|by|from|until)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i, "opening hours office hours open timings mon sun days"],
+  // "Pay as you go" loses "as", "you" and "go" to the length rule, leaving
+  // "pay", which every booking and refund page matches.
+  [/\bpay[\s-]*as[\s-]*you[\s-]*go\b|\bpayg\b/i, "pay as you go per hour hourly rate"],
+  [/\b(?:reschedule|rearrange|move|change|postpone)\b.{0,20}\b(?:lesson|lessons|booking|appointment|class|session)\b/i, "reschedule cancel notice cancellation"],
   [/\b(?:hiring|vacanc(?:y|ies)|internships?|careers?|naukri)\b/i, "careers job openings"],
   // The alternatives page is a comparison table: it never says "competitor".
   [/\b(?:competitors?|competition|rivals?|similar (?:tools|products|services|apps)|instead of you)\b/i, "alternatives compare comparison vs"],
@@ -1411,12 +1493,14 @@ async function retrieveWithRepair(
   retrievalQuestion: string,
   question: string,
   threshold: number,
+  poolSize?: number,
 ) {
   // An overview question needs a wide net: the answer is distributed across
   // pages rather than concentrated in one, so the usual handful truncates it.
+  // When the model chooses the evidence it needs candidates to choose from.
   const limit = asksForCorpusOverview(question)
     ? OVERVIEW_RETRIEVAL_LIMIT
-    : undefined;
+    : poolSize;
   const hits = await hybridRetrieve(
     agent.id,
     withCommonPhrasings(retrievalQuestion),
@@ -1429,7 +1513,10 @@ async function retrieveWithRepair(
     // A follow-up carries its subject from earlier turns; rewriting the bare
     // "what about for that" has nothing to work with.
     question: retrievalQuestion.includes("\n") ? retrievalQuestion : question,
-    siteName: visitorFacingName(agent.name) ?? undefined,
+    siteName:
+      visitorFacingName(agent.name) ??
+      (await siteIdentity(agent.id)).siteName ??
+      undefined,
     pageLanguage: pageLanguageOf(hits),
     providers: providersForAgent({
       llmBaseUrl: agent.llmBaseUrl,
@@ -1609,13 +1696,84 @@ function coherentEvidence(hits: RetrievalHit[], question: string) {
       })
       .slice(0, 5);
   }
-  if (best.titleScore >= 0.5) {
+  // One page only when its title is essentially what was asked. A partial
+  // title match narrowed "the 10 hours course" to the 35-hour page alone, and
+  // the answer said the 10-hour course does not exist.
+  if (best.titleScore >= 0.5 && best.titlePrecision >= 0.75) {
     const sameDocument = hits
       .filter((hit) => hit.documentId === best.documentId)
       .slice(0, 5);
     if (sameDocument.length) return sameDocument;
   }
   return hits.slice(0, 5);
+}
+
+/** Search results the model reads when it chooses the evidence. */
+const SELECTION_POOL = 18;
+/** More for a comparison, whose answer is spread over several pages. */
+const SELECTION_POOL_WIDE = 30;
+
+/**
+ * Questions whose answer needs several items side by side: the cheapest, the
+ * longest, manual against automatic.
+ */
+export function asksToCompareOptions(question: string) {
+  return /\b(?:cheapest|least expensive|lowest price|most expensive|priciest|highest price|longest|shortest|best value|compare|comparison|difference between|differences? in|versus|vs\.?|cheaper|more expensive|costlier)\b/i.test(
+    question,
+  );
+}
+
+function evidenceSelectionEnabled(agent: Agent, voice = false) {
+  if (agent.modelProvider !== "ollama") return false;
+  if (process.env.EVIDENCE_SELECTION?.trim().toLowerCase() === "off") return false;
+  // A caller hears silence while it runs, so calls opt in separately.
+  if (voice) return process.env.VOICE_EVIDENCE_SELECTION?.trim().toLowerCase() === "on";
+  return true;
+}
+
+function selectionPoolSize(agent: Agent, question: string, voice = false) {
+  if (!evidenceSelectionEnabled(agent, voice)) return undefined;
+  return asksToCompareOptions(question) ? SELECTION_POOL_WIDE : SELECTION_POOL;
+}
+
+/**
+ * The passages the model judged to answer the question, from the search
+ * results. Null when the model could not be asked or its reply could not be
+ * read; an empty list when it read them and none helps.
+ *
+ * Overview questions keep their breadth-first selection: their answer is the
+ * whole spread, which a short pick would truncate.
+ */
+async function modelSelectedEvidence(
+  agent: Agent,
+  question: string,
+  history: AnswerHistoryMessage[],
+  hits: RetrievalHit[],
+  voice = false,
+): Promise<RetrievalHit[] | null> {
+  if (!hits.length || asksForCorpusOverview(question)) return null;
+  if (!evidenceSelectionEnabled(agent, voice)) return null;
+  const wide = asksToCompareOptions(question);
+  const candidates = hits.slice(0, wide ? SELECTION_POOL_WIDE : SELECTION_POOL);
+  const picked = await selectEvidence({
+    question: conversationQuestion(question, history),
+    candidates: candidates.map((hit) => ({
+      title: hit.title,
+      url: hit.url,
+      content: hit.content,
+    })),
+    maxPicks: wide ? 10 : 6,
+    siteName:
+      visitorFacingName(agent.name) ??
+      (await siteIdentity(agent.id)).siteName ??
+      undefined,
+    providers: providersForAgent({
+      llmBaseUrl: agent.llmBaseUrl,
+      llmApiKey: decryptSecret(agent.llmApiKeyEncrypted),
+      modelName: agent.modelName,
+    }),
+  });
+  return picked === null ? null : picked.map((index) => candidates[index]);
 }
 
 /**
@@ -2173,7 +2331,13 @@ export async function answerQuestion(
         hits: found,
         confidence: retrievalConfidence(found[0]),
       }))
-    : await retrieveWithRepair(agent, retrievalQuestion, question, threshold);
+    : await retrieveWithRepair(
+        agent,
+        retrievalQuestion,
+        question,
+        threshold,
+        selectionPoolSize(agent, question),
+      );
   if (images.length && asksToFindPageFromImage(question)) {
     const matched = hits.find(
       (hit): hit is RetrievalHit & { url: string } =>
@@ -2243,7 +2407,19 @@ export async function answerQuestion(
       };
     }
   }
-  if (!best || confidence < threshold) {
+  // The model reads the search results and keeps the passages that answer the
+  // question. Its verdict outranks the search score in both directions: a
+  // passage it picked is answered from even when the score was low ("are you
+  // open on Sundays" against "Office Hours: Mon-Sun"), and when it picked
+  // none, the question is declined however well the words matched.
+  const selected = images.length
+    ? null
+    : await modelSelectedEvidence(agent, question, history, hits);
+  if (
+    !best ||
+    selected?.length === 0 ||
+    (confidence < threshold && !selected?.length)
+  ) {
     const previousAssistant = [...history]
       .reverse()
       .find((message) => message.role === "assistant");
@@ -2258,8 +2434,11 @@ export async function answerQuestion(
       action: repeatedFailure ? handoffAction : undefined,
     };
   }
+  const answerConfidence = selected?.length
+    ? Math.max(confidence, threshold)
+    : confidence;
 
-  const evidenceHits = coherentEvidence(hits, question);
+  const evidenceHits = selected?.length ? selected : coherentEvidence(hits, question);
   const generated =
     agent.modelProvider === "ollama"
       ? await llmAnswer(agent, question, evidenceHits, history, images)
@@ -2269,7 +2448,7 @@ export async function answerQuestion(
   // Only the extractive path could contradict that, and it does so by pasting
   // the very text the model just rejected.
   if (generated.status === "declined") {
-    return unsupportedAnswer(agent, question, evidenceHits, confidence);
+    return unsupportedAnswer(agent, question, evidenceHits, answerConfidence);
   }
 
   const answered = generated.status === "answered" ? generated.text : null;
@@ -2302,7 +2481,7 @@ export async function answerQuestion(
   return {
     answer,
     grounded: true,
-    confidence,
+    confidence: answerConfidence,
     citations: agent.showCitations
       ? answeredHits.map((hit) => ({
           chunkId: hit.chunkId,
@@ -2450,12 +2629,19 @@ export async function* answerQuestionStream(
     retrievalQuestion,
     question,
     threshold,
+    selectionPoolSize(agent, question, voice),
   );
   if (signal?.aborted) return;
 
   const best = hits[0];
+  const selected = await modelSelectedEvidence(agent, question, history, hits, voice);
+  if (signal?.aborted) return;
 
-  if (!best || confidence < threshold) {
+  if (
+    !best ||
+    selected?.length === 0 ||
+    (confidence < threshold && !selected?.length)
+  ) {
     const previousAssistant = [...history]
       .reverse()
       .find((message) => message.role === "assistant");
@@ -2474,7 +2660,10 @@ export async function* answerQuestionStream(
     return;
   }
 
-  const evidenceHits = coherentEvidence(hits, question);
+  const answerConfidence = selected?.length
+    ? Math.max(confidence, threshold)
+    : confidence;
+  const evidenceHits = selected?.length ? selected : coherentEvidence(hits, question);
   const context = evidenceHits
     .map(
       (hit, index) =>
@@ -2542,7 +2731,7 @@ export async function* answerQuestionStream(
   if (!generated && declined) {
     yield {
       type: "final",
-      ...(await unsupportedAnswer(agent, question, evidenceHits, confidence)),
+      ...(await unsupportedAnswer(agent, question, evidenceHits, answerConfidence)),
     };
     return;
   }
@@ -2578,7 +2767,7 @@ export async function* answerQuestionStream(
     type: "final",
     answer,
     grounded: true,
-    confidence,
+    confidence: answerConfidence,
     followUps: agent.followUpSuggestions
       ? suggestFollowUps({
           hits,

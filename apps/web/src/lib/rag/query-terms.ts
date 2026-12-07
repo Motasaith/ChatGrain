@@ -36,7 +36,112 @@ const GENERIC_STOP_WORDS = new Set([
   // applied at all - see `base` below.
   "company", "companies", "business", "businesses", "brand", "brands",
   "organisation", "organization", "org", "firm", "shop", "store",
+  // Question scaffolding that is three letters or longer, so the length rule
+  // never removed it. "How much is the 10 hours course?" kept "much", which
+  // every page lacks equally and so only diluted the words that mattered.
+  "for", "much", "many", "any", "did", "has", "had", "may", "who", "why",
+  "there", "their", "they", "them", "she", "her", "his", "him", "not", "but",
+  "than", "then", "also", "just", "very", "into", "get", "got", "should",
+  "must", "shall", "might", "been", "being", "here", "some", "all", "cant",
+  "dont", "doesnt", "anyone", "someone",
+  // Rare on most sites, so weighting terms by rarity let them decide the
+  // ranking: "any job openings right now?" went to the one page that said
+  // "right now" instead of the jobs page.
+  "right", "now", "currently", "between", "anything", "everything",
 ]);
+
+/**
+ * A question's words, numbers included.
+ *
+ * Words shorter than three letters carry no topic ("is", "to", "an"), but a
+ * one- or two-digit number is often the entire question. Dropping "10" from
+ * "How much is the 10 hours course?" left "hours course", which matched all
+ * thirty course pages of a driving school equally, and the visitor was told
+ * the 10-hour course does not exist.
+ */
+const QUESTION_WORD = /[\p{L}\p{N}]{3,}|\p{N}{1,2}/gu;
+
+/**
+ * A number that says how many results to give ("list 3 projects", "top 5",
+ * "give me 2 examples") rather than naming the thing asked about.
+ */
+const RESULT_COUNT =
+  /\b(?:(?:en)?list|give(?:\s+me)?|show(?:\s+me)?|suggest|recommend|name|share|send(?:\s+me)?|top|best|first)\s+(\p{N}{1,2})\b/giu;
+
+function withoutResultCounts(query: string) {
+  return query.replace(RESULT_COUNT, (match, count: string) =>
+    match.slice(0, match.length - count.length),
+  );
+}
+
+/** The word without a plural, "-ing" or "-ed" ending; never under 3 letters. */
+function termStem(term: string) {
+  for (const suffix of ["ies", "es", "s", "ing", "ed"]) {
+    if (!term.endsWith(suffix) || (suffix === "s" && term.endsWith("ss"))) continue;
+    const stem = term.slice(0, -suffix.length);
+    if (stem.length >= 3) return stem;
+  }
+  return term;
+}
+
+/**
+ * Whether lowercased text contains a query term.
+ *
+ * A word matches at the start of a word, so "hour" finds "hours" but "men"
+ * does not find "women": as a plain substring it did, and "do you teach
+ * men?" matched every page of a ladies-only school perfectly. A plural or
+ * "-ing"/"-ed" ending is dropped first, so "inboxes" finds "inbox" and
+ * "openings" finds "opening", as Postgres full-text search already does. A
+ * number must stand on its own: "10" is not in "£1040", "2010" or "10.5".
+ */
+export function textHasTerm(lower: string, term: string) {
+  if (!/^\p{N}+$/u.test(term)) {
+    const escaped = termStem(term).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}`, "u").test(lower);
+  }
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{N}.,])${escaped}(?![\\p{N}]|[.,]\\p{N})`, "u").test(lower);
+}
+
+/**
+ * How much each term should count, from how many of the candidate pages
+ * contain it.
+ *
+ * Every term used to count the same. On a driving school, "hours", "course"
+ * and "lesson" are in thirty page titles while "Fleet", "dual" or "10" are in
+ * one or two, so a page matching the common words outranked the one page that
+ * matched the word the visitor actually cared about. The weight is the usual
+ * inverse document frequency, computed over the pages retrieval is already
+ * looking at, so it costs no extra query.
+ */
+export function termWeights(terms: string[], pages: string[]) {
+  const total = Math.max(pages.length, 1);
+  const lowered = pages.map((page) => page.toLowerCase());
+  const weights = new Map<string, number>();
+  for (const term of terms) {
+    const containing = lowered.filter((page) => textHasTerm(page, term)).length;
+    weights.set(term, Math.log(1 + total / Math.max(containing, 1)));
+  }
+  return weights;
+}
+
+/**
+ * Weighted share of the terms found in a text, between 0 and 1.
+ */
+export function weightedOverlap(
+  lowerText: string,
+  terms: string[],
+  weights: Map<string, number>,
+) {
+  let found = 0;
+  let total = 0;
+  for (const term of terms) {
+    const weight = weights.get(term) ?? 1;
+    total += weight;
+    if (textHasTerm(lowerText, term)) found += weight;
+  }
+  return total > 0 ? found / total : 0;
+}
 
 /** Beyond this a query is a paste, not a question. */
 const MAX_TERMS = 24;
@@ -87,10 +192,20 @@ export function siteStopWords(rootUrls: string[]) {
 const TRAILING_VERB_PHRASE =
   /^how\s+(?:do|does|did|is|are|can)\b.*\b(?:works?|working)\b[\s?.!]*$/i;
 
+/**
+ * "what tools do you offer" asks about tools. Once words are weighted by how
+ * rare they are, "offer" outweighed "tools" on a site where every page says
+ * tools, and the pricing page ("our Pro plan offers...") beat the tool list.
+ * Only the verb after "you"/"we" goes: "what does this website offer" has
+ * nothing else to search on, and "any offers?" is asking about offers.
+ */
+const SERVICE_VERB = /\b(you|we)\s+(?:offer|provide|sell|supply|stock)\b/gi;
+
 function stripFramingVerb(query: string) {
-  return TRAILING_VERB_PHRASE.test(query.trim())
+  const trimmed = TRAILING_VERB_PHRASE.test(query.trim())
     ? query.replace(/\b(?:works?|working)\b[\s?.!]*$/i, " ")
     : query;
+  return trimmed.replace(SERVICE_VERB, "$1");
 }
 
 export function retrievalQueryTerms(
@@ -99,7 +214,9 @@ export function retrievalQueryTerms(
 ) {
   const raw = [
     ...new Set(
-      stripFramingVerb(query).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [],
+      withoutResultCounts(stripFramingVerb(query))
+        .toLowerCase()
+        .match(QUESTION_WORD) ?? [],
     ),
   ];
 

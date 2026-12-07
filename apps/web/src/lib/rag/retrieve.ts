@@ -9,8 +9,13 @@ import {
 import { db } from "@/lib/db/client";
 import { chunks, documents, sources } from "@/lib/db/schema";
 import { embedText } from "./embeddings";
-import { retrievalQueryTerms, siteStopWords } from "./query-terms";
-import { titlePrecision } from "./title";
+import {
+  retrievalQueryTerms,
+  siteStopWords,
+  termWeights,
+  weightedOverlap,
+} from "./query-terms";
+import { sharedTitleSegmentStripper, titlePrecision } from "./title";
 
 export type RetrievalHit = {
   chunkId: string;
@@ -137,16 +142,6 @@ export async function hybridRetrieve(
   const keywordQuery = queryTerms.length
     ? queryTerms.join(" OR ")
     : query;
-  const termOverlap = (value: string) => {
-    const lower = value.toLowerCase();
-    return queryTerms.length
-      ? queryTerms.filter((term) => lower.includes(term)).length /
-          queryTerms.length
-      : 0;
-  };
-  const lexicalScore = (title: string, content: string) =>
-    termOverlap(`${title} ${content}`);
-  const titleScore = (title: string) => termOverlap(title);
   const vectorSimilarity =
     sql<number>`1 - (${cosineDistance(chunks.embedding, embedding)})`;
   const keywordRank = sql<number>`
@@ -251,9 +246,9 @@ export async function hybridRetrieve(
       keywordScore: 0,
       score: 1 / (60 + index + 1),
       position: row.position,
-      lexicalScore: lexicalScore(row.title, row.content),
-      titleScore: titleScore(row.title),
-      titlePrecision: titlePrecision(row.title, queryTerms),
+      lexicalScore: 0,
+      titleScore: 0,
+      titlePrecision: 0,
       rankScore: 0,
     });
   });
@@ -273,9 +268,9 @@ export async function hybridRetrieve(
         keywordScore: Number(row.score ?? 0),
         score: 1 / (60 + index + 1),
         position: row.position,
-        lexicalScore: lexicalScore(row.title, row.content),
-        titleScore: titleScore(row.title),
-        titlePrecision: titlePrecision(row.title, queryTerms),
+        lexicalScore: 0,
+        titleScore: 0,
+        titlePrecision: 0,
         rankScore: 0,
       });
     }
@@ -299,9 +294,9 @@ export async function hybridRetrieve(
         keywordScore: Number(row.score ?? 0),
         score: 1 / (60 + index + 1),
         position: row.position,
-        lexicalScore: lexicalScore(row.title, row.content),
-        titleScore: titleScore(row.title),
-        titlePrecision: titlePrecision(row.title, queryTerms),
+        lexicalScore: 0,
+        titleScore: 0,
+        titlePrecision: 0,
         rankScore: 0,
       });
     }
@@ -317,17 +312,59 @@ export async function hybridRetrieve(
     if (!existing || hit.score > existing.score) byContent.set(key, hit);
   }
 
-  return [...byContent.values()]
+  // Term weights from the pages in the pool: a word on every candidate page
+  // says nothing about which one is right.
+  const pool = [...byContent.values()];
+  const pages = new Map<string, string>();
+  for (const hit of pool) {
+    const text = pages.get(hit.documentId);
+    pages.set(hit.documentId, text ? `${text} ${hit.content}` : `${hit.title} ${hit.content}`);
+  }
+  const weights = termWeights(queryTerms, [...pages.values()]);
+  const pageName = sharedTitleSegmentStripper(pool.map((hit) => hit.title));
+  for (const hit of pool) {
+    hit.lexicalScore = weightedOverlap(
+      `${hit.title} ${hit.content}`.toLowerCase(),
+      queryTerms,
+      weights,
+    );
+    // The site name the CMS appends to every title is not part of what the
+    // page is about: "first lesson" matched every page of "Ladies First
+    // Driving School".
+    hit.titleScore = weightedOverlap(
+      pageName(hit.title).toLowerCase(),
+      queryTerms,
+      weights,
+    );
+    hit.titlePrecision = titlePrecision(hit.title, queryTerms);
+  }
+
+  // ts_rank_cd rewards repetition of any query word, however common. Asked
+  // for opening hours, thirty course pages that each say "hours" a dozen
+  // times all scored the maximum, while the contact page, the only one with
+  // "Office Hours: Mon-Sun", was not in the keyword results at all and ranked
+  // 48th despite the best vector and lexical scores. The keyword bonus now
+  // counts in proportion to how much of the query's distinctive wording the
+  // passage holds, relative to the best passage in the pool.
+  const bestLexical = Math.max(0, ...pool.map((hit) => hit.lexicalScore));
+  return pool
     .map((hit) => {
+      const keyword =
+        hit.keywordScore > 0
+          ? Math.min(hit.keywordScore, 1) *
+            (bestLexical > 0 ? hit.lexicalScore / bestLexical : 1)
+          : Math.max(-1, hit.keywordScore);
       hit.rankScore =
         hit.vectorScore * 0.45 +
-        Math.max(-1, Math.min(hit.keywordScore, 1)) * 0.35 +
+        keyword * 0.35 +
         hit.lexicalScore * 0.25 +
         hit.titleScore * 0.9 +
         // Without this, "Time Calculator" and "Screen Time Calculator" are
         // indistinguishable for the query "time calculator", and whichever
-        // page is longer wins on cover density instead.
-        hit.titlePrecision * 0.35 +
+        // page is longer wins on cover density instead. Scaled by how much of
+        // the query the title holds, so "5 HOURS PACKAGE" does not earn a
+        // quarter of this for sharing the word "hours" with "opening hours".
+        hit.titlePrecision * Math.min(1, hit.titleScore * 2) * 0.35 +
         (hit.position === 0 && hit.keywordScore > 0 ? 0.05 : 0);
       return hit;
     })
