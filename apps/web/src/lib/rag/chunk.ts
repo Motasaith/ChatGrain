@@ -20,16 +20,26 @@ export function chunkText(
   // "." broke "info@site.com", "site.com/page" and "e.g." in two, and the
   // pieces were joined back with a space, so stored passages read
   // "info@site. com" and searches for the address missed.
+  //
+  // Sentences of one paragraph are rejoined with a space, paragraphs with a
+  // line break. Joining everything with a space turned a price list into one
+  // run-on line, "... (Manual) Available as Regular Course £470 / Course 10
+  // HOURS COURSE ...", where a price sits between two names and was read as
+  // belonging to the wrong one.
   const blocks = clean
     .split(/\n\n+/)
-    .flatMap((block) => block.split(/(?<=[.!?])\s+/))
-    .map((block) => block.trim())
-    .filter(Boolean);
+    .flatMap((paragraph) =>
+      paragraph
+        .split(/(?<=[.!?])\s+/)
+        .map((block) => block.trim())
+        .filter(Boolean)
+        .map((text, index) => ({ text, separator: index === 0 ? "\n" : " " })),
+    );
 
   const output: TextChunk[] = [];
   let current = "";
-  for (const block of blocks) {
-    if (current && `${current} ${block}`.length > targetCharacters) {
+  for (const { text: block, separator } of blocks) {
+    if (current && `${current}${separator}${block}`.length > targetCharacters) {
       output.push({
         content: current,
         position: output.length,
@@ -37,9 +47,9 @@ export function chunkText(
       });
       // Start the overlap on a word boundary, not halfway through a word.
       const tail = current.slice(-overlapCharacters).replace(/^\S*\s+/, "");
-      current = `${tail} ${block}`.trim();
+      current = `${tail}${separator}${block}`.trim();
     } else {
-      current = current ? `${current} ${block}` : block;
+      current = current ? `${current}${separator}${block}` : block;
     }
   }
   if (current.length >= 40) {

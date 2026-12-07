@@ -40,6 +40,15 @@ describe("chunkText", () => {
     }
   });
 
+  it("keeps paragraphs on their own lines", () => {
+    const [chunk] = chunkText(
+      "£290 / Course | 5 HOURS PACKAGE (Manual)\n\n£470 / Course | 10 HOURS COURSE (Manual)\n\nFirst sentence. Second sentence.",
+    );
+    expect(chunk.content).toBe(
+      "£290 / Course | 5 HOURS PACKAGE (Manual)\n£470 / Course | 10 HOURS COURSE (Manual)\nFirst sentence. Second sentence.",
+    );
+  });
+
   it("returns no empty chunks", () => {
     expect(chunkText(" \n\n ")).toEqual([]);
   });

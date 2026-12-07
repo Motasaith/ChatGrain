@@ -234,12 +234,67 @@ const CELL_TAGS = new Set(["td", "th"]);
 /** Never contributes visible text, and its contents are not prose. */
 const SKIPPED_TAGS = new Set(["script", "style", "noscript", "template"]);
 
+function cardShape(element: Element) {
+  return `${element.tagName}>${[...element.children]
+    .slice(0, 8)
+    .map((child) => child.tagName)
+    .join(",")}`;
+}
+
+/** Card lines are labels and figures, not sentences. */
+const CARD_MAX_LINE = 100;
+const CARD_MAX_LINES = 10;
+
+/**
+ * The lines of a card in a grid of look-alike cards, or null when the element
+ * is not one.
+ *
+ * A pricing grid read as one line per label put each price between two course
+ * names: "... 5 HOURS PACKAGE (Manual) ... Available as Regular Course £470 /
+ * Course 10 HOURS COURSE (Manual) ...", and the model told a visitor the
+ * 5-hour package cost £470. Cards are recognised by shape rather than class,
+ * because Readability strips classes: three or more siblings with the same
+ * tag and child tags, each holding a few short lines.
+ */
+const siblingShapes = new WeakMap<Element, Map<string, number>>();
+
+function cardLines(element: Element): string[] | null {
+  const parent = element.parentElement;
+  if (!parent || parent.children.length < 3) return null;
+  let shapes = siblingShapes.get(parent);
+  if (!shapes) {
+    shapes = new Map();
+    for (const sibling of parent.children) {
+      const shape = cardShape(sibling);
+      shapes.set(shape, (shapes.get(shape) ?? 0) + 1);
+    }
+    siblingShapes.set(parent, shapes);
+  }
+  if ((shapes.get(cardShape(element)) ?? 0) < 3) return null;
+  const lines = blockText(element, { asCard: true })
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (
+    lines.length < 2 ||
+    lines.length > CARD_MAX_LINES ||
+    lines.some((line) => line.length > CARD_MAX_LINE)
+  ) {
+    return null;
+  }
+  return lines;
+}
+
 /**
  * Serialises an element the way a reader sees it rather than the way the DOM
  * stores it. jsdom implements no `innerText`, so the block boundaries have to
- * be reinstated by hand.
+ * be reinstated by hand. A card in a grid comes out as one line, its parts
+ * separated by " | ", so its price stays with its name.
  */
-export function blockText(root: Element): string {
+export function blockText(
+  root: Element,
+  { asCard = false }: { asCard?: boolean } = {},
+): string {
   let out = "";
   const append = (value: string) => {
     if (!value) return;
@@ -264,6 +319,17 @@ export function blockText(root: Element): string {
       return;
     }
     const block = BLOCK_TAGS.has(tag);
+    if (block && !(asCard && element === root)) {
+      const card = cardLines(element);
+      if (card) {
+        append("\n");
+        append("\n");
+        out += card.join(" | ");
+        append("\n");
+        append("\n");
+        return;
+      }
+    }
     if (block) append("\n");
     else if (CELL_TAGS.has(tag)) append(" | ");
     for (const child of element.childNodes) walk(child);
@@ -435,6 +501,94 @@ export function withPageHeading(title: string, heading: string | undefined) {
   return `${h1} | ${title}`;
 }
 
+const RELATED_HEADING =
+  /^(?:related|similar|other|more|recommended)\s+(?:courses?|products?|posts?|articles?|items?|services?|listings?|packages?|stories|reads|tools?)\b|^you (?:may|might) also (?:like|be interested in)\b|^customers also (?:bought|viewed)\b/i;
+
+/**
+ * Removes "Related products" style listings: other pages' names and prices.
+ *
+ * Each of thirty course pages ended with "Related Courses: 10 HOURS COURSE
+ * (Manual) £470, 15 HOURS COURSE (Manual) £705 ...", so the passage about one
+ * course carried three other courses' prices, and answers paired prices with
+ * the wrong course. Those pages are indexed in their own right; the listing
+ * only adds confusion. Matched by heading text or by the class names shop and
+ * blog themes give the block.
+ */
+export function removeRelatedListings(document: Document) {
+  for (const element of document.querySelectorAll(
+    "section.related, .related.products, .related-products, .related-posts, .upsells, .cross-sells, [class*='related-courses'], [class*='related-items']",
+  )) {
+    element.remove();
+  }
+  for (const heading of document.querySelectorAll("h2, h3, h4, h5")) {
+    if (!heading.isConnected) continue;
+    const text = heading.textContent?.replace(/\s+/g, " ").trim() ?? "";
+    if (!RELATED_HEADING.test(text)) continue;
+    const parent = heading.parentElement;
+    // The usual shape is a wrapper holding the heading and its grid. Remove
+    // the wrapper when the heading opens it and it is not the page itself.
+    if (
+      parent &&
+      parent.firstElementChild === heading &&
+      !/^(?:body|main|article)$/i.test(parent.tagName) &&
+      (parent.textContent?.length ?? 0) < 4_000
+    ) {
+      parent.remove();
+      continue;
+    }
+    let sibling = heading.nextElementSibling;
+    while (sibling && !/^H[1-5]$/.test(sibling.tagName)) {
+      const next = sibling.nextElementSibling;
+      sibling.remove();
+      sibling = next;
+    }
+    heading.remove();
+  }
+}
+
+/**
+ * Removes elements whose only text is a stylesheet.
+ *
+ * Some plugins keep CSS in a hidden <div> rather than a <style> tag, for an
+ * iframe to copy later; it was indexed as page text, so passages ended
+ * "body::-webkit-scrollbar { width: 7px; }". Code samples in <pre> and <code>
+ * are left alone.
+ */
+export function removeCssText(document: Document) {
+  for (const element of document.querySelectorAll("div, span, p")) {
+    if (element.children.length || element.closest("pre, code")) continue;
+    const text = element.textContent?.trim() ?? "";
+    if (
+      text.length > 20 &&
+      /^(?:[^{}]+\{[^{}]*\}\s*)+$/.test(text) &&
+      /[-a-z]+\s*:\s*[^;{}]+;/i.test(text)
+    ) {
+      element.remove();
+    }
+  }
+}
+
+/**
+ * Puts emoji that a CMS drew as images back as the characters they are.
+ *
+ * WordPress swaps each emoji for `<img class="emoji" alt="✔️">`. Readability
+ * drops a block that holds several images and no paragraph as a gallery, so a
+ * driving school's bank details, a list of four ticked lines, never reached
+ * the index and the assistant could not say how to pay.
+ */
+export function replaceEmojiImages(document: Document) {
+  for (const image of document.querySelectorAll("img")) {
+    const alt = image.getAttribute("alt")?.trim() ?? "";
+    const src = image.getAttribute("src") ?? "";
+    const emoji =
+      image.classList.contains("emoji") ||
+      image.classList.contains("wp-smiley") ||
+      /\/images\/core\/emoji\//.test(src);
+    if (!emoji || !alt || alt.length > 16 || /[\p{L}\p{N}]/u.test(alt)) continue;
+    image.replaceWith(document.createTextNode(alt));
+  }
+}
+
 export function extractPage(html: string, pageUrl: URL): ExtractedPage {
   const dom = new JSDOM(html, { url: pageUrl.href });
   const document = dom.window.document;
@@ -497,6 +651,9 @@ export function extractPage(html: string, pageUrl: URL): ExtractedPage {
       heading.remove();
     }
   }
+  replaceEmojiImages(document);
+  removeRelatedListings(document);
+  removeCssText(document);
   // Read before Readability runs. `parse()` is destructive: it rewrites the
   // document down to the article it chose, so anything read from `document`
   // afterwards is Readability's own output wearing the whole page's name.
