@@ -3,6 +3,7 @@ import { ArrowLeft, Bot, ExternalLink, ShieldCheck, ThumbsDown, ThumbsUp, UserRo
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ConversationActions } from "@/components/app/conversation-actions";
+import { PinGapButton } from "@/components/app/pin-gap-button";
 import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { db } from "@/lib/db/client";
 import {
@@ -51,7 +52,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ c
             <i className={`status-pill status-${conversation.conversation.status}`}>{conversation.conversation.status}</i>
           </div>
           <div className="transcript">
-            {history.map((message) => (
+            {history.map((message, index) => (
               <article className={`transcript-${message.role}`} key={message.id}>
                 <span>{message.role === "user" ? <UserRound size={14} /> : <Bot size={14} />}</span>
                 <div>
@@ -99,6 +100,19 @@ export default async function ConversationPage({ params }: { params: Promise<{ c
                       {ratingFor.get(message.id)!.comment?.trim() ? (
                         <q>{ratingFor.get(message.id)!.comment!.trim()}</q>
                       ) : null}
+                    </div>
+                  ) : null}
+                  {message.role === "assistant" && index > 0 && history[index - 1].role === "user" ? (
+                    // A wrong answer is fixed where it is read: the visitor's
+                    // question and the reply, pinned as the right answer.
+                    <div className="transcript-correct">
+                      <PinGapButton
+                        agentId={conversation.agent.id}
+                        initialAnswer={message.content}
+                        label="Correct this answer"
+                        question={history[index - 1].content}
+                        variants={[]}
+                      />
                     </div>
                   ) : null}
                   {message.citations?.length ? (

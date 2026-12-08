@@ -12,6 +12,7 @@ export type FeedbackEntry = {
   question: string | null;
   answer: string;
   conversationId: string;
+  agentId: string;
   agentName: string;
 };
 
@@ -40,6 +41,7 @@ export async function recentFeedback(
     question: string | null;
     answer: string;
     conversation_id: string;
+    agent_id: string;
     agent_name: string;
   };
   const rating =
@@ -52,6 +54,7 @@ export async function recentFeedback(
       q.content as question,
       m.content as answer,
       c.id as conversation_id,
+      a.id as agent_id,
       a.name as agent_name
     from feedback f
     join messages m on m.id = f.message_id
@@ -79,6 +82,7 @@ export async function recentFeedback(
     question: row.question,
     answer: row.answer,
     conversationId: row.conversation_id,
+    agentId: row.agent_id,
     agentName: row.agent_name,
   }));
 }

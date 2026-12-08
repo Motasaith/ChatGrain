@@ -152,6 +152,15 @@ export function SourcePages({
       truncated?: boolean;
     } | null) ?? null;
 
+  // What the last crawl understood about the site, so an owner can see at a
+  // glance whether the shop was read as a shop.
+  const profile =
+    (source.metadata?.siteProfile as {
+      platform?: string | null;
+      products?: number;
+      categories?: Array<{ category: string; products: number }>;
+    } | null) ?? null;
+
   const saveSitemap = async (value: string) => {
     setSavingSitemap(true);
     setNotice(null);
@@ -543,6 +552,26 @@ export function SourcePages({
           </span>
         </div>
 
+        {profile && (profile.platform || profile.products) ? (
+          <p className="source-pages-explainer source-pages-profile">
+            <b>
+              {profile.platform ? `Built with ${profile.platform}` : "Site"}
+              {profile.products
+                ? `, ${profile.products} ${profile.products === 1 ? "product" : "products"} read with prices and stock`
+                : ""}
+              .
+            </b>
+            {profile.categories?.length
+              ? ` Categories: ${profile.categories
+                  .slice(0, 8)
+                  .map((entry) => `${entry.category} (${entry.products})`)
+                  .join(", ")}.`
+              : ""}
+            {profile.products
+              ? " Questions such as the cheapest product or what is under a budget are answered from this list."
+              : ""}
+          </p>
+        ) : null}
         <DiscoveryReport
           discovery={discovery}
           onSave={(value) => void saveSitemap(value)}

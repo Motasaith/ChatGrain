@@ -207,6 +207,15 @@ export default async function AnalyticsPage({
                     {vote.agentName} · {vote.ratedAt.toLocaleDateString()}
                   </em>
                 </span>
+                {vote.rating < 0 && vote.question ? (
+                  <PinGapButton
+                    agentId={vote.agentId}
+                    initialAnswer={vote.answer}
+                    label="Correct answer"
+                    question={vote.question}
+                    variants={[]}
+                  />
+                ) : null}
                 <Link href={`/dashboard/activity/${vote.conversationId}`} title="Open the conversation">
                   Open
                 </Link>
