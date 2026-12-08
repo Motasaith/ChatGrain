@@ -5,7 +5,7 @@ import { and, eq, or } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { memberships, users, workspaces } from "@/lib/db/schema";
 import { getCurrentIdentity } from "./session";
-import { platformRoleFor } from "./roles";
+import { isAdminRole, platformRoleFor } from "./roles";
 import { trialEndDate } from "@/lib/billing/plan";
 import {
   readImpersonation,
@@ -38,7 +38,7 @@ export async function getWorkspaceContext() {
   // promoted from the dashboard has no entry in ADMIN_EMAILS, and would
   // otherwise see the application as an ordinary customer.
   const role = await platformRoleFor(identity.email);
-  const admin = role !== "member";
+  const admin = isAdminRole(role);
 
   // An administrator standing where a customer is standing.
   //

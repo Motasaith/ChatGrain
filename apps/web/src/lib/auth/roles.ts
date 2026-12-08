@@ -12,10 +12,13 @@ import { isAdminEmail } from "./admin-emails";
  * here looks exactly like a correct one: the person simply does not see the
  * admin pages.
  *
- * Three tiers now:
+ * Four tiers now:
  *
  * - **member** — an ordinary customer. The default, and what an unknown address
  *   resolves to.
+ * - **developer** — may open the answer diagnosis pages to find out why an
+ *   agent answered badly, across every workspace, and nothing else: no
+ *   customer settings, no impersonation, no billing.
  * - **admin** — may operate the installation: see the dashboard, stop jobs,
  *   impersonate, edit a workspace.
  * - **superadmin** — all of that, and may change other people's roles.
@@ -33,13 +36,27 @@ import { isAdminEmail } from "./admin-emails";
  * the way back, not the day-to-day mechanism.
  */
 
-export type PlatformRole = "member" | "admin" | "superadmin";
+export type PlatformRole = "member" | "developer" | "admin" | "superadmin";
 
 export const PLATFORM_ROLES: readonly PlatformRole[] = [
   "member",
+  "developer",
   "admin",
   "superadmin",
 ];
+
+/**
+ * May operate the installation. Spelled out rather than "not a member": the
+ * developer tier sits between the two and must not inherit administration.
+ */
+export function isAdminRole(role: PlatformRole) {
+  return role === "admin" || role === "superadmin";
+}
+
+/** May read the answer diagnosis pages. */
+export function canDiagnoseRole(role: PlatformRole) {
+  return role === "developer" || isAdminRole(role);
+}
 
 export function isPlatformRole(value: unknown): value is PlatformRole {
   return (
@@ -75,7 +92,7 @@ export async function platformRoleFor(email: string): Promise<PlatformRole> {
 
 /** May operate the installation. */
 export async function isPlatformAdmin(email: string) {
-  return (await platformRoleFor(email)) !== "member";
+  return isAdminRole(await platformRoleFor(email));
 }
 
 /** May change other people's roles. */
