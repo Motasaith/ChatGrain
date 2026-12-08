@@ -8,6 +8,8 @@ import {
 } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { chunks, documents, sources } from "@/lib/db/schema";
+import { logger } from "@/lib/observability/logger";
+import { traceRetrieval } from "@/lib/observability/request-context";
 import { embedText } from "./embeddings";
 import {
   retrievalQueryTerms,
@@ -132,6 +134,7 @@ export async function hybridRetrieve(
   query: string,
   limit = 6,
 ): Promise<RetrievalHit[]> {
+  const startedAt = performance.now();
   // The embedding and the site vocabulary are independent, and the cached
   // lookup usually resolves instantly, so neither should wait on the other.
   const [embedding, siteWords] = await Promise.all([
@@ -347,7 +350,7 @@ export async function hybridRetrieve(
   // counts in proportion to how much of the query's distinctive wording the
   // passage holds, relative to the best passage in the pool.
   const bestLexical = Math.max(0, ...pool.map((hit) => hit.lexicalScore));
-  return pool
+  const ranked = pool
     .map((hit) => {
       const keyword =
         hit.keywordScore > 0
@@ -372,4 +375,23 @@ export async function hybridRetrieve(
       (a, b) => b.rankScore - a.rankScore || b.score - a.score,
     )
     .slice(0, limit);
+
+  const ms = performance.now() - startedAt;
+  traceRetrieval({ query, terms: queryTerms, ms, hits: ranked });
+  // Debug, because it runs for every message; turn it on with LOG_LEVEL=debug
+  // while chasing a wrong answer. A slow search is worth seeing at any level.
+  const summary = {
+    agentId,
+    terms: queryTerms,
+    candidates: pool.length,
+    returned: ranked.length,
+    ms: Math.round(ms),
+    top: ranked.slice(0, 3).map((hit) => ({
+      title: hit.title.slice(0, 80),
+      rank: Math.round(hit.rankScore * 1000) / 1000,
+    })),
+  };
+  if (ms > 3_000) logger.warn(summary, "Retrieval was slow");
+  else logger.debug(summary, "Retrieval finished");
+  return ranked;
 }

@@ -11,6 +11,7 @@ import {
   Gauge,
   History,
   Inbox,
+  MessageSquareText,
   Server,
   ScrollText,
   ShieldCheck,
@@ -26,6 +27,7 @@ import { AuditTab, JobsTab, LogsTab, SessionsTab } from "./activity-tabs";
 import { PersonDetail, WorkspaceDetail } from "./detail-tabs";
 import { QualityTab, WaitingTab } from "./insight-tabs";
 import { OverviewTab } from "./overview-tab";
+import { AnswersTab } from "./answers-tab";
 import { SystemTab } from "./system-tab";
 import { ModelsTab } from "./models-tab";
 import { type AdminSearchParams, adminHref, readParam } from "./shared";
@@ -36,6 +38,7 @@ const TABS = [
   { id: "overview", label: "Overview", icon: BarChart3, description: "Growth, usage and anything that needs a look." },
   { id: "waiting", label: "Waiting", icon: Inbox, description: "Visitors waiting on a person, in every workspace." },
   { id: "quality", label: "Quality", icon: Gauge, description: "Whether agents answer from evidence, how fast, and how it is received." },
+  { id: "answers", label: "Answers", icon: MessageSquareText, description: "How each reply was produced, and which model wrote it." },
   { id: "workspaces", label: "Workspaces", icon: ShieldCheck, description: "Every account here, and what it is allowed to do." },
   { id: "agents", label: "Agents", icon: Bot, description: "Every agent on this installation." },
   { id: "people", label: "People", icon: Users, description: "Accounts, platform roles and retention." },
@@ -72,6 +75,7 @@ async function loadBadges() {
     errorLogs: number;
     waiting: number;
     workerHealthy: boolean;
+    alerts: number;
   }>(sql`
     select
       (select count(*)::int from crawl_jobs where status = 'failed'
@@ -86,7 +90,9 @@ async function loadBadges() {
       exists(
         select 1 from system_state
         where key = 'worker' and updated_at > now() - interval '15 seconds'
-      ) as "workerHealthy"
+      ) as "workerHealthy",
+      (select count(*)::int from system_state s, jsonb_each(s.value -> 'state') e
+        where s.key = 'alerts' and (e.value ->> 'firing')::boolean) as alerts
   `);
   return row;
 }
@@ -115,6 +121,7 @@ export default async function AdminPage({
     agents: { count: badges.erroringAgents, tone: "warn" },
     sessions: { count: badges.openSessions, tone: "warn" },
     logs: { count: badges.errorLogs, tone: "bad" },
+    system: { count: badges.alerts, tone: "bad" },
   };
 
   return (
@@ -170,6 +177,7 @@ export default async function AdminPage({
           {!detail && tab === "overview" ? <OverviewTab /> : null}
           {!detail && tab === "waiting" ? <WaitingTab params={params} /> : null}
           {!detail && tab === "quality" ? <QualityTab params={params} /> : null}
+          {!detail && tab === "answers" ? <AnswersTab params={params} /> : null}
           {!detail && tab === "workspaces" ? <WorkspacesTab params={params} /> : null}
           {!detail && tab === "agents" ? <AgentsTab params={params} /> : null}
           {!detail && tab === "people" ? <PeopleTab canChangeRoles={canChangeRoles} params={params} /> : null}

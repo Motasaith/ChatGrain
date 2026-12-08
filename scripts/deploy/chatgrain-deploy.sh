@@ -1,5 +1,3 @@
-DELETE 2
-DELETE 1
 #!/usr/bin/env bash
 # ChatGrain production deploy.
 #
@@ -136,6 +134,11 @@ if [ "$MIGRATIONS_BEFORE" != "$MIGRATIONS_AFTER" ]; then
   DATABASE_URL=$(grep -m1 '^DATABASE_URL=' "$WEB/.env" | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//')
   (cd "$WEB" && DATABASE_URL="$DATABASE_URL" run npx drizzle-kit migrate)
 fi
+
+# The commit and deploy time, read by the app (src/lib/version.ts) and shown
+# in Admin > System and on every answer trace. Written after the copy, which
+# deletes files that are not in the release.
+printf '%s\n%s\n' "$SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$WEB/REVISION"
 
 say "building"
 (cd "$WEB" && run npm run build)

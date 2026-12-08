@@ -16321,3 +16321,36 @@ a.admin-stat:hover {
 .data-card time {
   white-space: nowrap;
 }
+
+/* Admin > Answers: one reply per row, its trace underneath. */
+.admin-log-stream summary > .admin-answer-path {
+  width: 96px;
+}
+
+.admin-log-stream details > p,
+.admin-trace {
+  margin: 0;
+  padding: 6px 14px;
+  font-family: inherit;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.admin-trace {
+  padding-bottom: 14px;
+  white-space: normal;
+}
+
+.admin-trace h4 {
+  margin: 14px 0 6px;
+  font-size: 13px;
+}
+
+.admin-trace .admin-table {
+  font-size: 12px;
+}
+
+.admin-trace .admin-table small {
+  max-width: 560px;
+  white-space: normal;
+}

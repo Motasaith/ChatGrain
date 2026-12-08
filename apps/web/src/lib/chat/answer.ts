@@ -26,6 +26,7 @@ import { recordUsage } from "@/lib/usage/record";
 import { providersForAgent } from "@/lib/llm/providers";
 import { decryptSecret } from "@/lib/security/secrets";
 import { logger } from "@/lib/observability/logger";
+import { traceAnswer } from "@/lib/observability/request-context";
 import {
   findLatestIndexedLink,
   hybridRetrieve,
@@ -535,6 +536,7 @@ export function visitorFacingName(name: string) {
 }
 
 function characterDeclineAnswer(agent: Agent): AnswerResult {
+  traceAnswer({ path: "character_decline" });
   return {
     answer: "I can't share or change how I have been set up, but I am happy to help with anything on this website. What would you like to know?",
     billable: false,
@@ -701,6 +703,7 @@ async function smallTalkAnswer(
   history: AnswerHistoryMessage[] = [],
   { voice = false }: { voice?: boolean } = {},
 ): Promise<AnswerResult> {
+  traceAnswer({ path: "small_talk" });
   const needsIdentity = kind === "about_assistant" || kind === "acknowledgement" || kind === "chat";
   const identity = needsIdentity ? await siteIdentity(agent.id) : null;
   let answer = fixedSocialReply(agent, kind, question, identity?.siteName ?? null);
@@ -889,6 +892,7 @@ export function labelledContacts(hits: Array<{ content: string; url?: string | n
 }
 
 async function humanSupportAnswer(agent: Agent) {
+  traceAnswer({ path: "handoff" });
   const hits = await hybridRetrieve(
     agent.id,
     "contact us support email phone customer service",
@@ -1009,6 +1013,7 @@ async function actionAnswer(
   });
   const chosen = choice?.action ? usable.find((row) => row.name === choice.action) : undefined;
   if (!choice || !chosen) return null;
+  traceAnswer({ path: "action" });
   const urdu = isUrduScript(question);
 
   if (chosen.type === "link") {
@@ -1082,6 +1087,7 @@ async function actionAnswer(
 }
 
 export async function replyLimitAnswer(agent: Agent): Promise<AnswerResult> {
+  traceAnswer({ path: "reply_limit" });
   const handoff = await humanSupportAnswer(agent);
   return {
     ...handoff,
@@ -1529,6 +1535,7 @@ async function retrieveWithRepair(
     rewritten.toLowerCase().replace(/\W+/g, " ").trim() !==
       question.toLowerCase().replace(/\W+/g, " ").trim();
   if (!changed) return { hits, confidence };
+  traceAnswer({ rewrite: rewritten });
 
   const repaired = await hybridRetrieve(agent.id, rewritten, limit);
   const repairedConfidence = retrievalConfidence(repaired[0]);
@@ -1773,6 +1780,12 @@ async function modelSelectedEvidence(
       modelName: agent.modelName,
     }),
   });
+  traceAnswer({
+    selection: {
+      candidates: candidates.map((hit) => hit.chunkId),
+      picked: picked === null ? null : picked.map((index) => candidates[index].chunkId),
+    },
+  });
   return picked === null ? null : picked.map((index) => candidates[index]);
 }
 
@@ -1994,6 +2007,7 @@ async function llmAnswer(
         modelName: agent.modelName,
       }),
     });
+    traceAnswer({ generation: generated.status, evidence: hits.map((hit) => hit.chunkId) });
     // Counted after the call returns, not before it, so a provider that refuses
     // does not appear as spend. Not awaited: this is a statistic, and a
     // customer's answer must not wait on it or fail with it.
@@ -2001,6 +2015,7 @@ async function llmAnswer(
     return generated;
   } catch (error) {
     logger.warn({ error, model }, "Ollama generation failed");
+    traceAnswer({ generation: "unavailable", evidence: hits.map((hit) => hit.chunkId) });
     return { status: "unavailable" } as const;
   }
 }
@@ -2146,6 +2161,7 @@ async function noAnswerReply(
   hits: RetrievalHit[],
   { offerContact = false, voice = false }: { offerContact?: boolean; voice?: boolean } = {},
 ) {
+  traceAnswer({ path: "no_answer" });
   const note = ownerContactNote(agent);
   const written = await writeDecline({
     question,
@@ -2191,6 +2207,7 @@ async function unsupportedAnswer(
   hits: RetrievalHit[],
   confidence: number,
 ): Promise<AnswerResult> {
+  traceAnswer({ path: "unsupported" });
   const pages = alternativePages(hits);
   const list = pages
     .map((hit) => `- [${hit.title}](${hit.url})`)
@@ -2265,6 +2282,7 @@ export async function answerQuestion(
 
   const pinned = await findPinnedAnswer(agent.id, question);
   if (pinned) {
+    traceAnswer({ path: "pinned" });
     return {
       answer: pinned.answer,
       billable: false,
@@ -2285,6 +2303,7 @@ export async function answerQuestion(
   if (asksForLatestLink(question)) {
     const latest = await findLatestIndexedLink(agent.id);
     if (latest) {
+      traceAnswer({ path: "latest_link" });
       return {
         answer: `Here is the latest indexed post:\n[${latest.title}](${latest.url})`,
         grounded: true,
@@ -2297,6 +2316,7 @@ export async function answerQuestion(
   if (!images.length && asksForContextualLink(question)) {
     const priorCitation = contextualCitation(question, history);
     if (priorCitation?.url) {
+      traceAnswer({ path: "contextual_link" });
       return {
         answer: `Here is the article you were discussing:\n[${priorCitation.title}](${priorCitation.url})`,
         grounded: true,
@@ -2355,6 +2375,7 @@ export async function answerQuestion(
         url: matched.url,
         excerpt: matched.content.slice(0, 260),
       };
+      traceAnswer({ path: "image_page_match" });
       return {
         answer: `I found the matching page:\n[${matched.title}](${matched.url})`,
         grounded: true,
@@ -2362,6 +2383,7 @@ export async function answerQuestion(
         citations: agent.showCitations ? [citation] : [],
       };
     }
+    traceAnswer({ path: "image_no_match" });
     return {
       answer: visualSearchText
         ? `I could read “${visualSearchText}” from the image, but I couldn’t match it confidently to an indexed page on this website.`
@@ -2388,6 +2410,7 @@ export async function answerQuestion(
       images,
     );
     if (generated.status === "answered") {
+      traceAnswer({ path: "generated" });
       return {
         answer: addRequestedEvidenceLinks(
           verifyContactLinks(cleanGeneratedAnswer(generated.text), await contactSourceFor(agent, imageEvidence, cleanGeneratedAnswer(generated.text))),
@@ -2460,6 +2483,7 @@ export async function answerQuestion(
     : listFallback
       ? null
       : extractiveAnswer(question, evidenceHits);
+  traceAnswer({ path: answered ? "generated" : listFallback ? "list_fallback" : "extractive" });
   const answer = answered
     ? addRequestedEvidenceLinks(
         verifyContactLinks(cleanGeneratedAnswer(answered), await contactSourceFor(agent, evidenceHits, cleanGeneratedAnswer(answered))),
@@ -2574,6 +2598,7 @@ export async function* answerQuestionStream(
     if (acted) return acted;
     const pinned = await findPinnedAnswer(agent.id, question);
     if (pinned) {
+      traceAnswer({ path: "pinned" });
       return {
         answer: pinned.answer,
         billable: false,
@@ -2593,6 +2618,7 @@ export async function* answerQuestionStream(
     if (asksForLatestLink(question)) {
       const latest = await findLatestIndexedLink(agent.id);
       if (latest) {
+        traceAnswer({ path: "latest_link" });
         return {
           answer: `Here is the latest indexed post:\n[${latest.title}](${latest.url})`,
           grounded: true,
@@ -2604,6 +2630,7 @@ export async function* answerQuestionStream(
     if (asksForContextualLink(question)) {
       const priorCitation = contextualCitation(question, history);
       if (priorCitation?.url) {
+        traceAnswer({ path: "contextual_link" });
         return {
           answer: `Here is the article you were discussing:\n[${priorCitation.title}](${priorCitation.url})`,
           grounded: true,
@@ -2677,6 +2704,7 @@ export async function* answerQuestionStream(
   let declined = false;
   let failed = false;
 
+  traceAnswer({ evidence: evidenceHits.map((hit) => hit.chunkId) });
   if (agent.modelProvider === "ollama") {
     try {
       for await (const chunk of streamGroundedAnswer({
@@ -2724,6 +2752,9 @@ export async function* answerQuestionStream(
     else if (retried.status === "declined") declined = true;
   }
   if (signal?.aborted) return;
+  if (agent.modelProvider === "ollama") {
+    traceAnswer({ generation: generated ? "answered" : declined ? "declined" : "unavailable" });
+  }
 
   // The model read these pages and said they do not answer the question. The
   // extractive fallback would answer anyway by pasting the very text it
@@ -2741,6 +2772,7 @@ export async function* answerQuestionStream(
     : projectListFallback(question, evidenceHits);
   const extracted =
     generated || listFallback ? null : extractiveAnswer(question, evidenceHits);
+  traceAnswer({ path: generated ? "generated" : listFallback ? "list_fallback" : "extractive" });
   const answer = generated
     ? addRequestedEvidenceLinks(
         verifyContactLinks(cleanGeneratedAnswer(generated), await contactSourceFor(agent, evidenceHits, cleanGeneratedAnswer(generated))),

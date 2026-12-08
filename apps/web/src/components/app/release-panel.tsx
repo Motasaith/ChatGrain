@@ -19,7 +19,16 @@ import {
  * so this cannot fail, cannot be slow, and cannot show a customer's dashboard
  * something it should not.
  */
-export function ReleasePanel({ reportedVersion }: { reportedVersion: string }) {
+export function ReleasePanel({
+  reportedVersion,
+  revision = null,
+  deployedAt = null,
+}: {
+  reportedVersion: string;
+  /** The deployed commit, from the REVISION file the deploy writes. */
+  revision?: string | null;
+  deployedAt?: string | null;
+}) {
   const stable = stableRelease();
   const open = RELEASES.filter((release) => release.status === "open");
 
@@ -40,6 +49,18 @@ export function ReleasePanel({ reportedVersion }: { reportedVersion: string }) {
         server running 0.5.0 needs that explained here rather than discovered.
       */}
       <p className="release-lede">
+        {revision ? (
+          <>
+            Running commit{" "}
+            <a href={`https://github.com/manager-wiseTech/chatgrain/commit/${revision}`} rel="noreferrer" target="_blank">
+              <code>{revision.slice(0, 7)}</code>
+            </a>
+            {deployedAt ? <>, deployed {new Date(deployedAt).toUTCString()}</> : null}. Every answer trace records
+            the commit that produced it.{" "}
+          </>
+        ) : (
+          <>The deployed commit is unknown: this server was not deployed with a REVISION file. </>
+        )}
         This build reports <b>{reportedVersion}</b>, the last tagged release.
         {open.length ? (
           <>

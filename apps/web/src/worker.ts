@@ -25,6 +25,7 @@ import {
   systemState,
 } from "@/lib/db/schema";
 import { logger } from "@/lib/observability/logger";
+import { runWithRequestContext } from "@/lib/observability/request-context";
 import {
   JobCancelled,
   WorkerStopping,
@@ -473,6 +474,12 @@ async function claimJob() {
  * progress reporting, and differ only in how bytes become text.
  */
 async function runJob(job: NonNullable<Awaited<ReturnType<typeof claimJob>>>) {
+  // Every log line written while this job runs carries `job:<id>`, the same
+  // way a chat request's lines carry its request id.
+  return runWithRequestContext({ requestId: `job:${job.id}` }, () => runJobInContext(job));
+}
+
+async function runJobInContext(job: NonNullable<Awaited<ReturnType<typeof claimJob>>>) {
   const [source] = await db
     .select({ type: sources.type })
     .from(sources)

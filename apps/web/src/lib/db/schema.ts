@@ -15,6 +15,7 @@ import {
   vector,
 } from "drizzle-orm/pg-core";
 import { DEFAULT_AGENT_SYSTEM_PROMPT } from "@/lib/agents/default-prompt";
+import type { AnswerTrace } from "@/lib/observability/request-context";
 
 export const agentStatus = pgEnum("agent_status", [
   "draft",
@@ -606,6 +607,48 @@ export const messages = pgTable(
   ],
 );
 
+/**
+ * How each assistant reply was produced: the passages search returned and
+ * their scores, the ones the model was shown, and which provider and model
+ * wrote it. One row per reply, removed with the message.
+ *
+ * Kept apart from `messages` because it is diagnostics, read only when an
+ * answer is questioned, and it has its own retention period.
+ */
+export const answerTraces = pgTable(
+  "answer_traces",
+  {
+    messageId: uuid("message_id")
+      .primaryKey()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    requestId: text("request_id"),
+    /** See `AnswerPath`: generated, extractive, no_answer, pinned... */
+    path: text("path"),
+    /** The provider chain entry and model whose text became the reply. */
+    provider: text("provider"),
+    model: text("model"),
+    /** The main model failed, or something other than the first choice answered. */
+    usedFallback: boolean("used_fallback").default(false).notNull(),
+    llmFailures: integer("llm_failures").default(0).notNull(),
+    confidence: real("confidence"),
+    latencyMs: integer("latency_ms"),
+    /** The deployed commit, so an answer can be tied to the code that gave it. */
+    appVersion: text("app_version"),
+    trace: jsonb("trace").$type<AnswerTrace>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("answer_traces_agent_created_idx").on(table.agentId, table.createdAt),
+    index("answer_traces_created_idx").on(table.createdAt),
+    index("answer_traces_request_idx").on(table.requestId),
+  ],
+);
+
 export const messageAttachments = pgTable(
   "message_attachments",
   {
@@ -840,6 +883,13 @@ export const crawlJobs = pgTable(
      * honours that decision from then on.
      */
     autoApprove: boolean("auto_approve").default(false).notNull(),
+    /**
+     * `full` reads every selected page and removes pages the site no longer
+     * has. `failed` retries only the pages whose last attempt failed, and
+     * removes nothing, because a run over a few pages proves nothing about
+     * the rest.
+     */
+    scope: text("scope").default("full").notNull(),
     priority: integer("priority").default(0).notNull(),
     progress: integer("progress").default(0).notNull(),
     phase: jobPhase("phase").default("queued").notNull(),

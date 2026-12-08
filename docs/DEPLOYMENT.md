@@ -76,3 +76,27 @@ The matching public key is installed on the server in
 `/home/deploy/.ssh/authorized_keys` as a forced command, and `deploy` may run
 only that one script as `app-chatgrain` (`/etc/sudoers.d/chatgrain-deploy`), so
 even a leaked copy of the private key can only run the deploy.
+
+## Monitoring and logs
+
+- **Answer traces.** Every reply stores how it was produced (search results and
+  scores, the passages the model saw, which provider and model wrote it). See
+  Admin > Answers. Kept for `ANSWER_TRACE_RETENTION_DAYS` (30).
+- **Request ids.** Every log line written while answering a chat message carries
+  `requestId`, the same id returned to the widget and stored on the trace. Crawl
+  job lines carry `job:<job id>`. Search writes a summary line at `debug`; set
+  `LOG_LEVEL=debug` in `.env` and restart to see it, and set it back afterwards.
+- **Alerts.** The web process checks disk, memory, the crawl queue, the worker
+  heartbeat and AI provider failures every `ALERT_INTERVAL_SECONDS` (300). See
+  Admin > System for thresholds and where alerts are sent. Set
+  `ALERT_WEBHOOK_URL` to post them to Slack, Discord or Google Chat, and configure
+  outbound e-mail to have them sent to `ADMIN_EMAILS`.
+- **Sentry issues in Admin.** Errors already reach Sentry through `SENTRY_DSN`.
+  The Admin panel that lists them also needs `SENTRY_AUTH_TOKEN` (a Sentry
+  "internal integration" or user token with `event:read` and `project:read`),
+  plus `SENTRY_ORG` and `SENTRY_PROJECT`.
+- **Deployed commit.** The deploy writes `apps/web/REVISION`; Admin > System
+  shows it. The installed copy of `chatgrain-deploy.sh` must be updated by hand
+  to pick up this step.
+- **Log rotation.** Install `deploy/logrotate/chatgrain-pm2` as described at the
+  top of that file. PM2's own log files otherwise grow without limit.

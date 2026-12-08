@@ -40,6 +40,12 @@ import {
   defaultLlmModel,
   describeImagesForSearch,
 } from "@/lib/llm/client";
+import { saveAnswerTrace } from "@/lib/observability/answer-trace-store";
+import {
+  newAnswerTrace,
+  runWithRequestContext,
+  type AnswerTrace,
+} from "@/lib/observability/request-context";
 
 const chatSchema = z.object({
   message: z.string().trim().min(1).max(4_000),
@@ -53,8 +59,24 @@ const chatSchema = z.object({
 
 type RouteContext = { params: Promise<{ agentId: string }> };
 
+/**
+ * Every log line written while answering carries this request's id, and the
+ * reply's trace is collected along the way and stored with it.
+ */
 export async function POST(request: Request, context: RouteContext) {
   const requestId = crypto.randomUUID();
+  const trace = newAnswerTrace();
+  return runWithRequestContext({ requestId, trace }, () =>
+    handleChat(request, context, requestId, trace),
+  );
+}
+
+async function handleChat(
+  request: Request,
+  context: RouteContext,
+  requestId: string,
+  trace: AnswerTrace,
+) {
   const startedAt = performance.now();
   try {
     const { agentId } = await context.params;
@@ -351,6 +373,15 @@ export async function POST(request: Request, context: RouteContext) {
         latencyMs,
       })
       .returning();
+    // Not awaited: the visitor is waiting for the reply, not for diagnostics.
+    void saveAnswerTrace({
+      messageId: assistantMessage.id,
+      agentId,
+      requestId,
+      trace,
+      confidence: result.confidence,
+      latencyMs,
+    });
     await db
       .update(conversations)
       .set({
