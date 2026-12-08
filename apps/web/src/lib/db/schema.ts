@@ -883,6 +883,13 @@ export const crawlJobs = pgTable(
      * honours that decision from then on.
      */
     autoApprove: boolean("auto_approve").default(false).notNull(),
+    /**
+     * `full` reads every selected page and removes pages the site no longer
+     * has. `failed` retries only the pages whose last attempt failed, and
+     * removes nothing, because a run over a few pages proves nothing about
+     * the rest.
+     */
+    scope: text("scope").default("full").notNull(),
     priority: integer("priority").default(0).notNull(),
     progress: integer("progress").default(0).notNull(),
     phase: jobPhase("phase").default("queued").notNull(),

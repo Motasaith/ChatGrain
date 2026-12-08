@@ -99,13 +99,40 @@ export type CrawlPageEvent = {
   outcome: CrawlPageOutcome;
   title?: string;
   reason?: string;
+  /**
+   * For `failed` and `blocked`: the page may well load next time (a timeout,
+   * a server error, a rate limit), as opposed to being gone (404, redirected
+   * away, not a web page). A re-sync keeps the last good copy of a page that
+   * failed this way instead of deleting it.
+   */
+  retryable?: boolean;
 };
+
+/**
+ * Whether a page that failed to load is worth trying again later.
+ *
+ * Only an answer that says the page is gone counts as final. Anything else,
+ * including an error nobody anticipated, is treated as temporary, because the
+ * cost of guessing wrong is lopsided: keeping a stale page for one more sync
+ * is harmless, deleting a live one removes answers until the next sync.
+ */
+export function isRetryableCrawlError(error: unknown) {
+  if (!(error instanceof AppError)) return true;
+  if (["PAGE_NOT_FOUND", "REDIRECTED_AWAY", "UNSUPPORTED_CONTENT"].includes(error.code)) {
+    return false;
+  }
+  if (error.code === "CRAWL_HTTP_ERROR") {
+    const status = (error.details as { httpStatus?: number } | undefined)?.httpStatus;
+    return status !== 404 && status !== 410;
+  }
+  return true;
+}
 
 export type CrawlResult = {
   rootUrl: string;
   brand: SiteBrand;
   pages: ExtractedPage[];
-  failures: Array<{ url: string; reason: string }>;
+  failures: Array<{ url: string; reason: string; retryable: boolean }>;
   /**
    * URLs found and tried. Distinct from `pages.length`, which counts only what
    * was kept: duplicates, thin pages and redirects are all discovered without
@@ -644,6 +671,7 @@ async function fetchHtml(
           "CRAWL_HTTP_ERROR",
           `Remote server returned HTTP ${response.status}.`,
           502,
+          { httpStatus: response.status },
         );
       }
       const contentType = response.headers.get("content-type") ?? "";
@@ -776,7 +804,7 @@ export async function crawlWebsite({
     blockedUrls,
   });
   const pages: ExtractedPage[] = [];
-  const failures: Array<{ url: string; reason: string }> = [];
+  const failures: Array<{ url: string; reason: string; retryable: boolean }> = [];
   const contentHashes = new Set<string>();
   /** In-scope links seen but deliberately not crawled. See `followLinks`. */
   const newUrls = new Set<string>();
@@ -945,7 +973,8 @@ export async function crawlWebsite({
         result.reason instanceof AppError &&
         result.reason.code === "CRAWL_RATE_LIMITED";
       if (refused) blockedCount += 1;
-      failures.push({ url, reason });
+      const retryable = isRetryableCrawlError(result.reason);
+      failures.push({ url, reason, retryable });
       onPage?.({
         url,
         // Judged per page. This read `blockedCount > 0`, so after one refusal
@@ -953,6 +982,7 @@ export async function crawlWebsite({
         // the customer was sent to their firewall for a broken link.
         outcome: refused ? "blocked" : "failed",
         reason,
+        retryable,
       });
       return;
     }
@@ -972,6 +1002,7 @@ export async function crawlWebsite({
         url,
         outcome: "failed",
         reason: "The page returned no usable response.",
+        retryable: true,
       });
       return;
     }
@@ -1078,8 +1109,8 @@ export async function crawlWebsite({
           pages.length >= limit
             ? "Not retried: the page limit was reached first."
             : `The page did not respond within ${Math.round(pageTimeoutMs / 1_000)} seconds, and the site was too slow to retry every page.`;
-        failures.push({ url, reason });
-        onPage?.({ url, outcome: "failed", reason });
+        failures.push({ url, reason, retryable: true });
+        onPage?.({ url, outcome: "failed", reason, retryable: true });
         continue;
       }
       slowPages += 1;

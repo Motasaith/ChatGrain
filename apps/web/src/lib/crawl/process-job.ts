@@ -5,6 +5,7 @@ import {
   type CrawlPageEvent,
 } from "@/lib/crawl/crawler";
 import { wasFetched } from "@/lib/crawl/outcomes";
+import { isRetryableInventoryRow, staleDocumentIds } from "@/lib/crawl/sweep";
 import { recordUsage } from "@/lib/usage/record";
 import { db } from "@/lib/db/client";
 import {
@@ -100,6 +101,7 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
     .select({
       discoveredAt: crawlJobs.discoveredAt,
       autoApprove: crawlJobs.autoApprove,
+      scope: crawlJobs.scope,
     })
     .from(crawlJobs)
     .where(eq(crawlJobs.id, jobId))
@@ -264,6 +266,7 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
       selected: crawlPages.selected,
       jobId: crawlPages.jobId,
       outcome: crawlPages.outcome,
+      reason: crawlPages.reason,
     })
     .from(crawlPages)
     .where(eq(crawlPages.sourceId, sourceId));
@@ -288,9 +291,19 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
   // Everything known, minus what the operator excluded. Feeding these back in
   // means a resumed crawl does not have to rediscover the site by following
   // links from the root all over again.
+  // A retry of failed pages seeds only those. Everything else was read
+  // successfully last time and is left exactly as it is.
+  const retryingFailed = jobRow?.scope === "failed";
   const seedUrls = inventory
-    .filter((row) => row.selected && !fetchedThisRun.has(row.url))
+    .filter((row) =>
+      retryingFailed
+        ? isRetryableInventoryRow(row) && !fetchedThisRun.has(row.url)
+        : row.selected && !fetchedThisRun.has(row.url),
+    )
     .map((row) => row.url);
+  if (retryingFailed) {
+    logger.info({ jobId, sourceId, retrying: seedUrls.length }, "Retrying failed pages");
+  }
   if (fetchedThisRun.size || blockedUrls.size) {
     logger.info(
       {
@@ -307,6 +320,9 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
   // Buffered so a 7,000-page crawl does not pay a round trip per URL.
   let pageEventBuffer: Array<typeof crawlPages.$inferInsert> = [];
   let failedPages = 0;
+  /** Every URL this run reported on, and those that failed but may load later. */
+  const attemptedUrls = new Set<string>();
+  const retryableUrls = new Set<string>();
   let pageSequence = 0;
   const flushPageEvents = async (force = false) => {
     if (!pageEventBuffer.length) return;
@@ -361,6 +377,8 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
   };
   const recordPage = (event: IndexPageEvent) => {
     if (event.outcome === "failed") failedPages += 1;
+    attemptedUrls.add(event.url);
+    if ("retryable" in event && event.retryable) retryableUrls.add(event.url);
     pageSequence += 1;
     pageEventBuffer.push({
       jobId,
@@ -716,6 +734,27 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
     .where(eq(crawlJobs.id, jobId));
   const managedHomepage =
     record.source.metadata?.managedBy === "docent-homepage";
+  // A page that timed out or hit a server error, or that the run never
+  // reached because the site stopped answering, keeps its previous version.
+  const staleIds = staleDocumentIds({
+    existing: existingDocuments,
+    keptIds: reusedDocumentIds,
+    crawledUrls,
+    retryableUrls,
+    attemptedUrls,
+    stoppedEarly: result.stoppedEarly,
+    partialRun: retryingFailed,
+  });
+  const staleSet = new Set(staleIds);
+  // Previous versions kept only because this run could not read the page.
+  const keptAfterFailure = existingDocuments.filter(
+    (item) =>
+      !staleSet.has(item.id) &&
+      !reusedDocumentIds.has(item.id) &&
+      !crawledUrls.has(item.canonicalUrl ?? "") &&
+      retryableUrls.has(item.canonicalUrl ?? ""),
+  ).length;
+  const retryableFailures = result.failures.filter((failure) => failure.retryable).length;
   await db.transaction(async (tx) => {
     // The sweep. Pages were replaced one batch at a time as they were crawled,
     // so what is left carrying an older run id is what this crawl did not find
@@ -726,12 +765,8 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
     // one, never neither, so a run that dies leaves a coherent index rather
     // than an erased source - and now it leaves the finished part of its work
     // behind too.
-    const staleIds = existingDocuments
-      .filter(
-        (item) =>
-          !reusedDocumentIds.has(item.id) && !crawledUrls.has(item.canonicalUrl ?? ""),
-      )
-      .map((item) => item.id);
+    //
+    // Only pages this run has evidence are gone; see `staleDocumentIds`.
     for (let offset = 0; offset < staleIds.length; offset += 500) {
       await tx
         .delete(documents)
@@ -749,9 +784,20 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
           : null,
         metadata: {
           ...(record.source.metadata ?? {}),
-          pages: result.pages.length,
+          // Counted, not taken from this run: a retry of failed pages reads a
+          // handful, and a run that kept old copies holds more than it read.
+          pages: Number(
+            (
+              await tx
+                .select({ value: sql<number>`count(*)::int` })
+                .from(documents)
+                .where(eq(documents.sourceId, sourceId))
+            )[0]?.value ?? result.pages.length,
+          ),
           chunks: indexedChunks,
           failures: result.failures.slice(0, 100),
+          keptAfterFailure,
+          removedAsGone: staleIds.length,
         },
         updatedAt: new Date(),
       })
@@ -780,7 +826,10 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
         // one that could never read a page well enough to identify the site,
         // is reported as partial so the operator can decide whether to retry.
         status:
-          result.stoppedEarly || !result.brandDetected || result.slowPagesLost > 0
+          result.stoppedEarly ||
+          !result.brandDetected ||
+          result.slowPagesLost > 0 ||
+          retryableFailures > 0
             ? "partial"
             : "succeeded",
         errorCode: result.stoppedEarly
@@ -789,7 +838,9 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
             ? "CRAWL_BRAND_UNKNOWN"
             : result.slowPagesLost > 0
               ? "CRAWL_SLOW_PAGES"
-              : null,
+              : retryableFailures > 0
+                ? "CRAWL_PAGES_FAILED"
+                : null,
         // Shown to the customer, so it says what happened and what they can
         // do. It used to tell them to lower CRAWL_CONCURRENCY, a server
         // setting only we can change.
@@ -799,7 +850,9 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
             ? "No page could be read well enough to detect the site name, logo or colours. The defaults were used."
             : result.slowPagesLost > 0
               ? `${result.slowPagesLost} ${result.slowPagesLost === 1 ? "page was" : "pages were"} too slow to load even after waiting up to a minute, so ${result.slowPagesLost === 1 ? "it was" : "they were"} not indexed. Your website host is responding slowly; sync again later to pick ${result.slowPagesLost === 1 ? "it" : "them"} up.`
-              : null,
+              : retryableFailures > 0
+                ? `${retryableFailures} ${retryableFailures === 1 ? "page" : "pages"} could not be read this time (a timeout or a server error).${keptAfterFailure ? ` The previous copy of ${keptAfterFailure} of them was kept, so answers from ${keptAfterFailure === 1 ? "it" : "them"} still work.` : ""} Use "Retry failed pages" to try again.`
+                : null,
         phase: "done",
         progress: 100,
         // The same meaning it carried throughout the run: URLs found and
@@ -830,6 +883,9 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
       reused: reusedDocumentIds.size,
       chunks: indexedChunks,
       failures: result.failures.length,
+      keptAfterFailure,
+      removedAsGone: staleIds.length,
+      scope: retryingFailed ? "failed" : "full",
     },
     "Crawl job completed",
   );
@@ -840,5 +896,8 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
     pages: result.pages.length,
     chunks: indexedChunks,
     failures: result.failures.length,
+    keptAfterFailure,
+    removedAsGone: staleIds.length,
+    scope: retryingFailed ? "failed" : "full",
   });
 }

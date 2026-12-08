@@ -9,6 +9,7 @@ import {
   EyeOff,
   LoaderCircle,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -341,7 +342,37 @@ export function SourcePages({
     }
   };
 
+  /**
+   * Queues a job over only the pages whose last attempt failed. It deletes
+   * nothing, so it is always safe to press.
+   */
+  const retryFailed = async () => {
+    setWorking("retry");
+    setNotice(null);
+    try {
+      const response = await fetch(
+        `/api/agents/${agentId}/sources/${source.id}/pages/retry`,
+        { method: "POST" },
+      );
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload?.error?.message ?? "Could not retry the failed pages.");
+      }
+      onApproved?.(payload.data?.job);
+      setNotice(
+        payload.data?.alreadyRunning
+          ? "A crawl is already running for this source."
+          : `Retrying ${payload.data?.retrying ?? 0} failed pages. Pages that already worked are left as they are.`,
+      );
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : "Could not retry the failed pages.");
+    } finally {
+      setWorking(null);
+    }
+  };
+
   const outcomes = data?.outcomes ?? {};
+  const failedCount = outcomes.failed ?? 0;
   const suggestedCount = data?.suggested ?? 0;
   const onSuggestions = outcome === "suggested";
   const tabs = [
@@ -476,6 +507,16 @@ export function SourcePages({
             </button>
           ) : null}
           <span className="source-pages-bulk">
+            {failedCount && !awaitingReview ? (
+              <button
+                disabled={working === "retry"}
+                onClick={() => void retryFailed()}
+                title="Read only the pages that failed last time again. Nothing is deleted."
+                type="button"
+              >
+                <RotateCcw size={13} /> Retry failed pages
+              </button>
+            ) : null}
             <button
               className={addOpen ? "is-active" : ""}
               onClick={() => setAddOpen((current) => !current)}
