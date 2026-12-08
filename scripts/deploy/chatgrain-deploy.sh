@@ -1,5 +1,3 @@
-DELETE 2
-DELETE 1
 #!/usr/bin/env bash
 # ChatGrain production deploy.
 #
@@ -140,9 +138,7 @@ fi
 # The commit and deploy time, read by the app (src/lib/version.ts) and shown
 # in Admin > System and on every answer trace. Written after the copy, which
 # deletes files that are not in the release.
-printf '%s
-%s
-' "$SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$WEB/REVISION"
+printf '%s\n%s\n' "$SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$WEB/REVISION"
 
 say "building"
 (cd "$WEB" && run npm run build)
