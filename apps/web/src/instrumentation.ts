@@ -8,6 +8,9 @@ export async function register() {
     if (process.env.NEXT_PHASE !== "phase-production-build") {
       const { startLlmSettingsSync } = await import("./lib/llm/platform-settings");
       startLlmSettingsSync();
+      // Disk, memory, crawl queue, worker and AI provider alerts.
+      const { startAlertChecks } = await import("./lib/observability/alerts");
+      startAlertChecks();
     }
   }
   if (process.env.NEXT_RUNTIME === "edge") {

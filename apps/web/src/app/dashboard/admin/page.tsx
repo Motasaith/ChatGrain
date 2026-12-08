@@ -75,6 +75,7 @@ async function loadBadges() {
     errorLogs: number;
     waiting: number;
     workerHealthy: boolean;
+    alerts: number;
   }>(sql`
     select
       (select count(*)::int from crawl_jobs where status = 'failed'
@@ -89,7 +90,9 @@ async function loadBadges() {
       exists(
         select 1 from system_state
         where key = 'worker' and updated_at > now() - interval '15 seconds'
-      ) as "workerHealthy"
+      ) as "workerHealthy",
+      (select count(*)::int from system_state s, jsonb_each(s.value -> 'state') e
+        where s.key = 'alerts' and (e.value ->> 'firing')::boolean) as alerts
   `);
   return row;
 }
@@ -118,6 +121,7 @@ export default async function AdminPage({
     agents: { count: badges.erroringAgents, tone: "warn" },
     sessions: { count: badges.openSessions, tone: "warn" },
     logs: { count: badges.errorLogs, tone: "bad" },
+    system: { count: badges.alerts, tone: "bad" },
   };
 
   return (

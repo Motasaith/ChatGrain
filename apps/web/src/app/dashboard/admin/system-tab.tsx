@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { sql } from "drizzle-orm";
-import { Archive, CircleAlert, Cpu, ExternalLink, HardDrive, Mail } from "lucide-react";
+import { Archive, BellRing, CircleAlert, Cpu, ExternalLink, HardDrive, Mail } from "lucide-react";
 import { AdminEmailTest } from "@/components/app/admin-email-test";
 import { AdminMaintenanceToggle } from "@/components/app/admin-maintenance-toggle";
 import { ReleasePanel } from "@/components/app/release-panel";
@@ -8,6 +8,7 @@ import { getMaintenanceState } from "@/lib/admin/maintenance-mode";
 import { retentionPolicy } from "@/lib/admin/retention";
 import { db } from "@/lib/db/client";
 import { mailerConfigured } from "@/lib/support/mailer";
+import { alertThresholds, readAlertState, type AlertKey } from "@/lib/observability/alerts";
 import { APP_VERSION } from "@/lib/version";
 import { formatBytes, formatDate, loadSentryIssues } from "./shared";
 import { AdminPanel, When } from "./ui";
@@ -77,6 +78,76 @@ const RETENTION_LABELS: Record<RetentionRow["kind"], { label: string; unit: stri
   },
 };
 
+const ALERT_LABELS: Record<AlertKey, string> = {
+  disk: "Disk space",
+  memory: "Memory",
+  queue: "Crawl queue",
+  worker: "Worker",
+  ai_providers: "AI providers",
+};
+
+/**
+ * What the alert check last saw, and anything currently wrong. The check runs
+ * in the web process every ALERT_INTERVAL_SECONDS; this only reads its result.
+ */
+async function AlertsPanel() {
+  const { state, readings, checkedAt }: Awaited<ReturnType<typeof readAlertState>> =
+    await readAlertState().catch(() => ({ state: {}, readings: undefined, checkedAt: null }));
+  const limits = alertThresholds();
+  const channels = [
+    "the operational log",
+    process.env.SENTRY_DSN ? "Sentry" : null,
+    mailerConfigured() ? "e-mail to ADMIN_EMAILS" : null,
+    process.env.ALERT_WEBHOOK_URL?.trim() ? "the alert webhook" : null,
+  ].filter(Boolean);
+  const keys = Object.keys(ALERT_LABELS) as AlertKey[];
+  const firing = keys.filter((key) => state[key]?.firing);
+  return (
+    <AdminPanel
+      action={
+        <span className={`admin-sentry-state ${firing.length ? "" : "connected"}`}>
+          {checkedAt ? (firing.length ? `${firing.length} alert${firing.length === 1 ? "" : "s"}` : "All clear") : "Not checked yet"}
+        </span>
+      }
+      description={
+        <>
+          Checked every few minutes{checkedAt ? <>, last <When value={checkedAt} /></> : null}. Problems are sent to{" "}
+          {channels.join(", ")}.{mailerConfigured() ? "" : " Configure outbound e-mail below to have alerts e-mailed."}
+        </>
+      }
+      icon={BellRing}
+      title="Server health and alerts"
+    >
+      {readings ? (
+        <dl className="admin-facts">
+          <div><dt>Disk used</dt><dd>{readings.diskUsedPercent === null ? "?" : `${readings.diskUsedPercent.toFixed(0)}%`} (alert at {limits.diskPercent}%)</dd></div>
+          <div><dt>Memory used</dt><dd>{readings.memoryUsedPercent === null ? "?" : `${readings.memoryUsedPercent.toFixed(0)}%`} (alert at {limits.memoryPercent}%)</dd></div>
+          <div><dt>Crawl jobs waiting</dt><dd>{readings.queuedJobs}{readings.oldestQueuedMinutes !== null ? `, oldest ${Math.round(readings.oldestQueuedMinutes)} min` : ""}</dd></div>
+          <div><dt>Worker heartbeat</dt><dd>{readings.workerSilentSeconds === null ? "never" : `${Math.round(readings.workerSilentSeconds)} s ago`}</dd></div>
+          <div><dt>Answers, last 15 min</dt><dd>{readings.recentAnswers}, {readings.answersWithModelFailure} with a model failure</dd></div>
+        </dl>
+      ) : null}
+      <div className="admin-list">
+        {keys.map((key) => {
+          const entry = state[key];
+          return (
+            <div key={key}>
+              <span className={`admin-job-dot ${entry?.firing ? "failed" : "succeeded"}`} />
+              <span>
+                <b>{ALERT_LABELS[key]}</b>
+                <small>{entry?.message ?? "No reading yet."}</small>
+              </span>
+              <span className="admin-list-meta">
+                {entry?.firing ? <>since <When value={entry.since} /></> : "OK"}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </AdminPanel>
+  );
+}
+
 type Worker = { key: string; updatedAt: string; alive: boolean; value: { workerId?: string; pid?: number; memoryMb?: number } };
 
 export async function SystemTab({ adminEmail }: { adminEmail: string }) {
@@ -127,6 +198,8 @@ export async function SystemTab({ adminEmail }: { adminEmail: string }) {
 
   return (
     <>
+      <AlertsPanel />
+
       <section className="app-card admin-panel">
         <div className="admin-panel-body">
           <AdminMaintenanceToggle {...maintenance} />
