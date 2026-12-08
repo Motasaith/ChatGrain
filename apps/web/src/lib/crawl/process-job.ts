@@ -4,6 +4,7 @@ import {
   discoverSiteUrls,
   type CrawlPageEvent,
 } from "@/lib/crawl/crawler";
+import type { ExtractedPage } from "@/lib/crawl/extract";
 import { wasFetched } from "@/lib/crawl/outcomes";
 import { isRetryableInventoryRow, staleDocumentIds } from "@/lib/crawl/sweep";
 import { recordUsage } from "@/lib/usage/record";
@@ -23,6 +24,47 @@ import { chunkText } from "@/lib/rag/chunk";
 import { embedTexts } from "@/lib/rag/embeddings";
 
 const EMBEDDING_BATCH_SIZE = 16;
+
+/** The structured facts a page carries into its document's metadata. */
+function structuredMetadata(page: ExtractedPage) {
+  return {
+    ...(page.product ? { product: page.product } : {}),
+    ...(page.platform ? { platform: page.platform } : {}),
+    ...(page.contacts ? { contacts: page.contacts } : {}),
+  };
+}
+
+/**
+ * What the crawl learned about the site as a whole: the software it runs on,
+ * how many products it sells and in which categories. Read back from the
+ * stored documents rather than this run's pages, so a retry of three failed
+ * pages does not report a shop of three products.
+ */
+async function readSiteProfile(sourceId: string) {
+  const [platformRow] = await db
+    .select({ platform: sql<string>`metadata->>'platform'`, pages: sql<number>`count(*)::int` })
+    .from(documents)
+    .where(and(eq(documents.sourceId, sourceId), sql`metadata ? 'platform'`))
+    .groupBy(sql`metadata->>'platform'`)
+    .orderBy(sql`count(*) desc`)
+    .limit(1);
+  const categoryRows = await db
+    .select({ category: sql<string>`c.value`, products: sql<number>`count(*)::int` })
+    .from(sql`${documents}, jsonb_array_elements_text(${documents.metadata}->'product'->'categories') as c(value)`)
+    .where(eq(documents.sourceId, sourceId))
+    .groupBy(sql`c.value`)
+    .orderBy(sql`count(*) desc`)
+    .limit(30);
+  const [productRow] = await db
+    .select({ value: sql<number>`count(*)::int` })
+    .from(documents)
+    .where(and(eq(documents.sourceId, sourceId), sql`metadata ? 'product'`));
+  return {
+    platform: platformRow?.platform ?? null,
+    products: productRow?.value ?? 0,
+    categories: categoryRows,
+  };
+}
 
 /**
  * Pages held before a batch is written.
@@ -600,6 +642,7 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
               description: item.page.description,
               publishedAt: item.page.publishedAt,
               crawlOrder: item.crawlOrder,
+              ...structuredMetadata(item.page),
             },
           })
           .returning();
@@ -651,7 +694,13 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
       // site that shares one <title> indistinguishable.
       await db
         .update(documents)
-        .set({ runId: jobId, title: page.title })
+        .set({
+          runId: jobId,
+          title: page.title,
+          // Structured facts are refreshed the same way, so pages indexed
+          // before they were read gain them without being re-embedded.
+          metadata: sql`(coalesce(${documents.metadata}, '{}'::jsonb) - 'product' - 'platform' - 'contacts') || ${JSON.stringify(structuredMetadata(page))}::jsonb`,
+        })
         .where(eq(documents.id, prior.id));
       recordPage({
         url: page.url,
@@ -799,6 +848,7 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
           failures: result.failures.slice(0, 100),
           keptAfterFailure,
           removedAsGone: staleIds.length,
+          siteProfile: await readSiteProfile(sourceId),
         },
         updatedAt: new Date(),
       })

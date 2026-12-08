@@ -3,6 +3,15 @@ import { Readability } from "@mozilla/readability";
 import * as cheerio from "cheerio";
 import { decodeHTML } from "entities";
 import { JSDOM } from "jsdom";
+import {
+  contactDetails,
+  contactFactsText,
+  detectPlatform,
+  productFactsText,
+  readProduct,
+  type ContactDetails,
+  type ProductRecord,
+} from "./structured";
 
 /**
  * Removes entities that survive HTML parsing.
@@ -26,6 +35,16 @@ export type ExtractedPage = {
   links: string[];
   description?: string;
   publishedAt?: string;
+  /** The shop product this page sells, read from its structured data. */
+  product?: ProductRecord;
+  /** The software the site runs on, when the page gives it away. */
+  platform?: string;
+  /**
+   * Phone, email and WhatsApp links. On the home page these include the header
+   * and footer, which every other page has stripped, so the site's contact
+   * details are known even when no page states them in its text.
+   */
+  contacts?: ContactDetails;
 };
 
 export type SiteBrand = {
@@ -365,26 +384,6 @@ export function chooseExtraction(readable: string, wholePage: string) {
     : wholePage;
 }
 
-type JsonLdNode = Record<string, unknown>;
-
-function jsonLdNodes(value: unknown, out: JsonLdNode[] = []): JsonLdNode[] {
-  if (Array.isArray(value)) {
-    for (const item of value) jsonLdNodes(item, out);
-  } else if (value && typeof value === "object") {
-    const node = value as JsonLdNode;
-    out.push(node);
-    if (node["@graph"]) jsonLdNodes(node["@graph"], out);
-  }
-  return out;
-}
-
-function isProduct(node: JsonLdNode) {
-  const type = node["@type"];
-  return Array.isArray(type)
-    ? type.some((item) => /^(?:Product|ProductGroup)$/i.test(String(item)))
-    : /^(?:Product|ProductGroup)$/i.test(String(type ?? ""));
-}
-
 function money(amount: unknown, currency: unknown) {
   if (amount === undefined || amount === null || amount === "") return "";
   const number = Number(amount);
@@ -404,46 +403,13 @@ function money(amount: unknown, currency: unknown) {
  * software, so reading it costs nothing and does not depend on any theme.
  */
 export function productFacts(html: string): string {
+  const product = readProduct(html);
+  const text = product ? productFactsText(product) : "";
+  if (text) return text;
   const $ = cheerio.load(html);
-  const lines: string[] = [];
-  $("script[type='application/ld+json']").each((_, element) => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse($(element).text());
-    } catch {
-      return;
-    }
-    for (const node of jsonLdNodes(parsed).filter(isProduct).slice(0, 3)) {
-      const offers = jsonLdNodes(node.offers ?? []).filter(
-        (offer) => offer.price !== undefined || offer.lowPrice !== undefined || offer.priceSpecification,
-      );
-      const offer = offers[0];
-      const spec = offer?.priceSpecification
-        ? jsonLdNodes(offer.priceSpecification)[0]
-        : undefined;
-      const currency = offer?.priceCurrency ?? spec?.priceCurrency;
-      const price =
-        offer?.lowPrice !== undefined && offer?.highPrice !== undefined && offer.lowPrice !== offer.highPrice
-          ? `${money(offer.lowPrice, currency)} to ${money(offer.highPrice, currency)}`
-          : money(offer?.price ?? spec?.price ?? offer?.lowPrice, currency);
-      const availability = String(offer?.availability ?? "")
-        .replace(/^https?:\/\/schema\.org\//i, "")
-        .replace(/([a-z])([A-Z])/g, "$1 $2");
-      const parts = [
-        node.name ? `Product: ${String(node.name)}` : "",
-        price ? `Price: ${price}` : "",
-        availability ? `Availability: ${availability}` : "",
-        node.sku ? `SKU: ${String(node.sku)}` : "",
-      ].filter(Boolean);
-      if (parts.length > 1) lines.push(parts.join(" | "));
-    }
-  });
-  if (!lines.length) {
-    const amount = $("meta[property='product:price:amount']").attr("content");
-    const currency = $("meta[property='product:price:currency']").attr("content");
-    if (amount) lines.push(`Price: ${money(amount, currency)}`);
-  }
-  return [...new Set(lines)].join("\n");
+  const amount = $("meta[property='product:price:amount']").attr("content");
+  const currency = $("meta[property='product:price:currency']").attr("content");
+  return amount ? `Price: ${money(amount, currency)}` : "";
 }
 
 /**
@@ -654,6 +620,21 @@ export function extractPage(html: string, pageUrl: URL): ExtractedPage {
   replaceEmojiImages(document);
   removeRelatedListings(document);
   removeCssText(document);
+  // Contact links, read before Readability: it drops a paragraph that is only
+  // a link as navigation, which is how a contact card's number disappears.
+  // The home page also counts its header and footer, stripped above, because
+  // that is where most sites put their phone number and nowhere else.
+  const homePage = pageUrl.pathname === "/" || pageUrl.pathname === "";
+  const anchors = homePage
+    ? cheerio
+        .load(html)("a[href]")
+        .toArray()
+        .map((element) => ({ href: element.attribs.href ?? "", text: cheerio.load(element).text() }))
+    : [...document.querySelectorAll("a[href]")].map((element) => ({
+        href: element.getAttribute("href") ?? "",
+        text: element.textContent ?? "",
+      }));
+  const contacts = contactDetails(anchors);
   // Read before Readability runs. `parse()` is destructive: it rewrites the
   // document down to the article it chose, so anything read from `document`
   // afterwards is Readability's own output wearing the whole page's name.
@@ -676,9 +657,16 @@ export function extractPage(html: string, pageUrl: URL): ExtractedPage {
         new JSDOM(`<body>${article.content}</body>`).window.document.body,
       ).trim()
     : (article?.textContent?.trim() ?? "");
-  const facts = productFacts(html);
+  const product = readProduct(html) ?? undefined;
+  const facts = product ? productFactsText(product) : productFacts(html);
   const chosen = chooseExtraction(readable, wholePage);
-  const text = decodeResidualEntities(facts ? `${facts}\n\n${chosen}` : chosen)
+  const contactLine = contactFactsText(
+    contacts,
+    chosen,
+    homePage ? "Contact details shown on the website" : "Contact details",
+  );
+  const lead = [facts, contactLine].filter(Boolean).join("\n");
+  const text = decodeResidualEntities(lead ? `${lead}\n\n${chosen}` : chosen)
     .replace(/\u00a0/g, " ")
     .replace(/[ \t]+/g, " ")
     // Trims each line without eating the blank line between paragraphs: `\s`
@@ -736,6 +724,12 @@ export function extractPage(html: string, pageUrl: URL): ExtractedPage {
     publishedAt:
       publishedDate && !Number.isNaN(publishedDate.getTime())
         ? publishedDate.toISOString()
+        : undefined,
+    product,
+    platform: detectPlatform(html) ?? undefined,
+    contacts:
+      contacts.phones.length || contacts.emails.length || contacts.whatsapp.length
+        ? contacts
         : undefined,
   };
 }
