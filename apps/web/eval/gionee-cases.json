@@ -554,7 +554,7 @@
   "id": 65,
   "q": "Is the Series 11 watch an original Apple Watch?",
   "must": [
-   "\\bno\\b|not (an )?original|not (a )?genuine"
+   "\\bno\\b|not\\W{0,3}(an )?original|not\\W{0,3}(a )?genuine|replica|clone"
   ],
   "not": [
    "(?<![\\d,])1,?550(?![\\d])"

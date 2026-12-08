@@ -92,6 +92,8 @@ export type AnswerTrace = {
   rewrite?: string;
   /** Chunk ids offered to the evidence selector, and the ones it kept. */
   selection?: { candidates: string[]; picked: string[] | null };
+  /** Catalogue and policy passages added ahead of the search results. */
+  extraEvidence?: string[];
   /** Chunk ids the answering model was shown, in the order it saw them. */
   evidence?: string[];
   /** The provider and model whose text became the reply. */

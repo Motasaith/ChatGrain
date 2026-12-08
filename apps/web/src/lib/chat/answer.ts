@@ -28,6 +28,13 @@ import { decryptSecret } from "@/lib/security/secrets";
 import { logger } from "@/lib/observability/logger";
 import { traceAnswer } from "@/lib/observability/request-context";
 import {
+  EXTRA_EVIDENCE_LIMIT,
+  isSmallSite,
+  siteContacts,
+  structuredEvidence,
+  withStructuredEvidence,
+} from "@/lib/chat/site-facts";
+import {
   findLatestIndexedLink,
   hybridRetrieve,
   type RetrievalHit,
@@ -909,6 +916,19 @@ async function humanSupportAnswer(agent: Agent) {
     validContactHit && contactPageScore(validContactHit) >= 3
     ? contactDetails(validContactHit.content)
     : { emails: [], phones: [] };
+  // Read from the site's tel:, mailto: and WhatsApp links at crawl time: the
+  // contact page's own, then the header and footer, which no page's text
+  // keeps. Added to what the text gave, so a second address is not lost.
+  const linked = await siteContacts(agent.id);
+  const sameNumber = (a: string, b: string) => a.replace(/\D/g, "").slice(-9) === b.replace(/\D/g, "").slice(-9);
+  for (const email of linked.emails) {
+    if (!details.emails.some((known) => known.toLowerCase() === email)) details.emails.push(email);
+  }
+  for (const phone of linked.phones) {
+    if (!details.phones.some((known) => sameNumber(known, phone))) details.phones.push(phone);
+  }
+  details.emails = details.emails.slice(0, 3);
+  details.phones = details.phones.slice(0, 3);
   if (!details.phones.length || !details.emails.length) {
     // Gionee's contact page is a form; its WhatsApp number is on the refund
     // page. Visitors asking "phone number" got the form and no number.
@@ -936,6 +956,7 @@ async function humanSupportAnswer(agent: Agent) {
     details.phones.length
       ? `Phone: ${details.phones.join(", ")}`
       : "",
+    linked.whatsapp.length ? `WhatsApp: ${linked.whatsapp.join(", ")}` : "",
   ].filter(Boolean);
   const contactLink =
     validContactHit?.url
@@ -1494,7 +1515,36 @@ export function withCommonPhrasings(question: string) {
  * rewrite runs only on that failure, so a question that already worked pays
  * nothing for this.
  */
+/**
+ * Search, repaired when it misses, with the catalogue and policy passages
+ * that search cannot be trusted to rank (see `site-facts.ts`) placed first.
+ */
 async function retrieveWithRepair(
+  agent: Agent,
+  retrievalQuestion: string,
+  question: string,
+  threshold: number,
+  poolSize?: number,
+) {
+  const wider =
+    poolSize !== undefined && poolSize < SELECTION_POOL_WIDE && (await isSmallSite(agent.id))
+      ? SELECTION_POOL_WIDE
+      : poolSize;
+  const [found, extra] = await Promise.all([
+    searchWithRepair(agent, retrievalQuestion, question, threshold, wider),
+    structuredEvidence(agent.id, question),
+  ]);
+  if (!extra.length) return found;
+  traceAnswer({ extraEvidence: extra.map((hit) => hit.chunkId) });
+  return {
+    hits: withStructuredEvidence(extra, found.hits),
+    // The model's evidence selection still judges these; without it, a
+    // policy page found by what it is should not be declined for a low score.
+    confidence: Math.max(found.confidence, threshold),
+  };
+}
+
+async function searchWithRepair(
   agent: Agent,
   retrievalQuestion: string,
   question: string,
@@ -1761,7 +1811,9 @@ async function modelSelectedEvidence(
   if (!hits.length || asksForCorpusOverview(question)) return null;
   if (!evidenceSelectionEnabled(agent, voice)) return null;
   const wide = asksToCompareOptions(question);
-  const candidates = hits.slice(0, wide ? SELECTION_POOL_WIDE : SELECTION_POOL);
+  // Search already capped the pool (wider on small sites); the passages added
+  // ahead of it must not push its best results out of the candidates.
+  const candidates = hits.slice(0, SELECTION_POOL_WIDE + EXTRA_EVIDENCE_LIMIT);
   const picked = await selectEvidence({
     question: conversationQuestion(question, history),
     candidates: candidates.map((hit) => ({

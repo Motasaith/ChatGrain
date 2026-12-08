@@ -16354,3 +16354,16 @@ a.admin-stat:hover {
   max-width: 560px;
   white-space: normal;
 }
+
+/* "Correct this answer" under each reply in a conversation transcript. */
+.transcript-correct {
+  margin-top: 6px;
+}
+
+.transcript-correct .gaps-pin {
+  opacity: 0.75;
+}
+
+.transcript-correct .gaps-pin:hover {
+  opacity: 1;
+}

@@ -16,14 +16,22 @@ export function PinGapButton({
   agentId,
   question,
   variants,
+  initialAnswer = "",
+  label = "Pin answer",
 }: {
   agentId: string;
   question: string;
   variants: string[];
+  /**
+   * The reply being corrected, to edit rather than retype. Most wrong answers
+   * are nearly right: a price, a number or a "no" that should be a "yes".
+   */
+  initialAnswer?: string;
+  label?: string;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [answer, setAnswer] = useState("");
+  const [answer, setAnswer] = useState(initialAnswer);
   const [questions, setQuestions] = useState([question, ...variants].join("\n"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -68,10 +76,10 @@ export function PinGapButton({
       <button
         className="gaps-pin"
         onClick={() => setOpen(true)}
-        title="Write an answer for this question"
+        title="Write the answer the agent should give to this question"
         type="button"
       >
-        <Pin size={12} /> Pin answer
+        <Pin size={12} /> {label}
       </button>
 
       {open ? (
@@ -87,10 +95,11 @@ export function PinGapButton({
             onClick={(event) => event.stopPropagation()}
             role="dialog"
           >
-            <h2>Pin an answer</h2>
+            <h2>{initialAnswer ? "Correct this answer" : "Pin an answer"}</h2>
             <p>
               The agent will use this instead of searching, whenever a visitor
               asks one of these.
+              {initialAnswer ? " The reply it gave is below; edit it into the right one." : ""}
             </p>
             <label className="field">
               <span>Questions (one wording per line)</span>
