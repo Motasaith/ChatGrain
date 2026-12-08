@@ -104,13 +104,14 @@ export function evaluateAlerts(readings: Readings, limits: Thresholds): AlertFin
         : `${readings.queuedJobs} crawl ${readings.queuedJobs === 1 ? "job is" : "jobs are"} waiting; the oldest for ${Math.round(waited)} minutes (alert at ${limits.queueMinutes}).`,
   });
   const silent = readings.workerSilentSeconds;
+  const workerDown = silent === null || silent >= limits.workerSeconds;
   findings.push({
     key: "worker",
-    firing: silent === null || silent >= limits.workerSeconds,
+    firing: workerDown,
     message:
       silent === null
         ? "The worker has never reported in. Crawls and scheduled syncs are not running."
-        : `The worker last reported ${Math.round(silent)} seconds ago (alert at ${limits.workerSeconds}). Crawls and scheduled syncs are not running.`,
+        : `The worker last reported ${Math.round(silent)} seconds ago (alert at ${limits.workerSeconds}).${workerDown ? " Crawls and scheduled syncs are not running." : ""}`,
   });
   const failing = readings.answersWithModelFailure;
   const share = readings.recentAnswers ? failing / readings.recentAnswers : 0;

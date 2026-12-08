@@ -31,6 +31,15 @@ describe("evaluateAlerts", () => {
     expect(firing(healthy)).toEqual([]);
   });
 
+  it("only says crawls are stopped when the worker is down", () => {
+    const worker = (silent: number) =>
+      evaluateAlerts({ ...healthy, workerSilentSeconds: silent }, limits).find(
+        (finding) => finding.key === "worker",
+      )?.message;
+    expect(worker(4)).not.toMatch(/not running/);
+    expect(worker(600)).toMatch(/not running/);
+  });
+
   it("fires for a full disk, low memory, a stuck queue and a dead worker", () => {
     expect(
       firing({
