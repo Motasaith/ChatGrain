@@ -72,12 +72,20 @@ export function AdminUserActions({
    * clicking this on a colleague should be told that in those words rather than
    * discovering it later.
    */
-  async function setRole(next: "member" | "admin" | "superadmin") {
+  async function setRole(next: "member" | "developer" | "admin" | "superadmin") {
     const wording = {
       member: (
         <>
           <b>{email}</b> will lose access to the admin dashboard and every
           customer account on this installation.
+        </>
+      ),
+      developer: (
+        <>
+          <b>{email}</b> will be able to open <b>Answer diagnosis</b>: every
+          chatbot&apos;s problem answers, with the visitor&apos;s question, the
+          reply and the search results behind it, across all customer accounts.
+          Nothing else: no settings, no impersonation, no billing.
         </>
       ),
       admin: (
@@ -189,12 +197,13 @@ export function AdminUserActions({
             disabled={Boolean(busy) || fixedByEnvironment}
             onChange={(event) =>
               void setRole(
-                event.target.value as "member" | "admin" | "superadmin",
+                event.target.value as "member" | "developer" | "admin" | "superadmin",
               )
             }
             value={platformRole}
           >
             <option value="member">User</option>
+            <option value="developer">Developer</option>
             <option value="admin">Admin</option>
             <option value="superadmin">Super admin</option>
           </select>

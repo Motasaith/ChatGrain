@@ -5,6 +5,7 @@ import { AppShell } from "@/components/app/app-shell";
 import { ImpersonationBanner } from "@/components/app/impersonation-banner";
 import { MaintenancePage } from "@/components/app/maintenance-page";
 import { getMaintenanceState } from "@/lib/admin/maintenance-mode";
+import { canDiagnoseRole } from "@/lib/auth/roles";
 import { getWorkspaceContext } from "@/lib/auth/workspace";
 import { db } from "@/lib/db/client";
 import { agents, conversations } from "@/lib/db/schema";
@@ -67,6 +68,7 @@ export default async function DashboardLayout({
           name: context.name,
           email: context.email,
           isAdmin: context.isAdmin,
+          canDiagnose: canDiagnoseRole(context.platformRole),
           workspaceName: context.workspaceName,
         }}
         clerkEnabled={process.env.AUTH_PROVIDER === "clerk"}

@@ -5,7 +5,7 @@ import { llmProviders } from "@/lib/llm/providers";
 import { APP_REVISION, APP_VERSION } from "@/lib/version";
 import { systemState } from "@/lib/db/schema";
 import { getCurrentIdentity } from "@/lib/auth/session";
-import { platformRoleFor } from "@/lib/auth/roles";
+import { isAdminRole, platformRoleFor } from "@/lib/auth/roles";
 
 /**
  * Whether the caller is a signed-in platform administrator.
@@ -16,7 +16,7 @@ import { platformRoleFor } from "@/lib/auth/roles";
 async function callerIsAdmin() {
   try {
     const identity = await getCurrentIdentity();
-    return (await platformRoleFor(identity.email)) !== "member";
+    return isAdminRole(await platformRoleFor(identity.email));
   } catch {
     return false;
   }

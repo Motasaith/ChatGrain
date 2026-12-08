@@ -9,6 +9,7 @@ import { MobileMoreMenu, ProfileMenu } from "@/components/app/profile-menu";
 import { usePathname } from "next/navigation";
 import {
   BarChart3,
+  Stethoscope,
   Bell,
   Bot,
   Boxes,
@@ -70,6 +71,8 @@ export function AppShell({
     name: string;
     email: string;
     isAdmin: boolean;
+    /** Developers and administrators: the answer diagnosis pages. */
+    canDiagnose?: boolean;
     workspaceName: string;
   };
   clerkEnabled: boolean;
@@ -126,10 +129,13 @@ export function AppShell({
               {item.label}
             </Link>
           ))}
-          {identity.isAdmin ? (
+          {identity.isAdmin || identity.canDiagnose ? (
             <>
               <span className="sidebar-section-label">System</span>
-              {systemNavigation.map((item) => (
+              {[
+                { href: "/dashboard/diagnose", label: "Answer diagnosis", icon: Stethoscope },
+                ...(identity.isAdmin ? systemNavigation : []),
+              ].map((item) => (
                 <Link
                   className={
                     pathname === item.href ||

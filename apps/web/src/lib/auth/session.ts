@@ -1,7 +1,7 @@
 import "server-only";
 
 import { AppError } from "@/lib/http/errors";
-import { platformRoleFor } from "./roles";
+import { canDiagnoseRole, isAdminRole, platformRoleFor } from "./roles";
 
 export { getAdminEmails, isAdminEmail } from "./admin-emails";
 export {
@@ -79,10 +79,27 @@ export async function getCurrentIdentity(): Promise<AuthIdentity> {
 export async function requireAdminIdentity() {
   const identity = await getCurrentIdentity();
   const role = await platformRoleFor(identity.email);
-  if (role === "member") {
+  if (!isAdminRole(role)) {
     throw new AppError(
       "ADMIN_REQUIRED",
       "This operation is restricted to ChatGrain administrators.",
+      403,
+    );
+  }
+  return { ...identity, role };
+}
+
+/**
+ * The caller, if they may read the answer diagnosis pages: a developer or an
+ * administrator.
+ */
+export async function requireDiagnosticsIdentity() {
+  const identity = await getCurrentIdentity();
+  const role = await platformRoleFor(identity.email);
+  if (!canDiagnoseRole(role)) {
+    throw new AppError(
+      "DEVELOPER_REQUIRED",
+      "Answer diagnosis is restricted to ChatGrain developers and administrators.",
       403,
     );
   }
