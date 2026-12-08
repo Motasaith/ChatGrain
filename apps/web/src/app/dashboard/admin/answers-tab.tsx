@@ -205,6 +205,18 @@ function TraceDetail({ row }: { row: AnswerRow }) {
           .
         </p>
       ) : null}
+      {trace.extraEvidence?.length ? (
+        <p className="admin-muted">
+          Added ahead of search:{" "}
+          {trace.extraEvidence
+            .map((id) => (id.startsWith("catalogue:") ? "the product catalogue" : `passage ${id.slice(0, 8)}`))
+            .join(", ")}
+          {trace.selection?.picked
+            ? `; kept ${trace.extraEvidence.filter((id) => trace.selection?.picked?.includes(id)).length}`
+            : ""}
+          .
+        </p>
+      ) : null}
     </div>
   );
 }
