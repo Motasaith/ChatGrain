@@ -1,0 +1,20 @@
+# Log rotation for the ChatGrain PM2 processes.
+#
+# Install as root:
+#   install -m 644 deploy/logrotate/chatgrain-pm2 /etc/logrotate.d/chatgrain-pm2
+#   logrotate --debug /etc/logrotate.d/chatgrain-pm2   # dry run
+#
+# copytruncate because PM2 keeps the files open; nothing needs restarting.
+# Two weeks of daily files, compressed, and a file over 50 MB is rotated early
+# so a burst of errors cannot fill the disk between two daily runs.
+/home/app-chatgrain/.pm2/logs/*.log {
+    daily
+    maxsize 50M
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    su app-chatgrain app-chatgrain
+}
