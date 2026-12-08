@@ -2,7 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db/client";
 import { llmProviders } from "@/lib/llm/providers";
-import { APP_VERSION } from "@/lib/version";
+import { APP_REVISION, APP_VERSION } from "@/lib/version";
 import { systemState } from "@/lib/db/schema";
 import { getCurrentIdentity } from "@/lib/auth/session";
 import { platformRoleFor } from "@/lib/auth/roles";
@@ -67,6 +67,8 @@ export async function GET() {
       // this unauthenticated endpoint would have returned in full the first
       // time anybody started the server without npm setting the variable.
       version: APP_VERSION,
+      // The deployed commit, so "is the fix live?" has a one-line answer.
+      commit: APP_REVISION,
       services: {
         database,
         worker,

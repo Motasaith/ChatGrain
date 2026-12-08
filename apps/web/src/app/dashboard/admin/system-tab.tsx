@@ -9,7 +9,7 @@ import { retentionPolicy } from "@/lib/admin/retention";
 import { db } from "@/lib/db/client";
 import { mailerConfigured } from "@/lib/support/mailer";
 import { alertThresholds, readAlertState, type AlertKey } from "@/lib/observability/alerts";
-import { APP_VERSION } from "@/lib/version";
+import { APP_DEPLOYED_AT, APP_REVISION, APP_VERSION } from "@/lib/version";
 import { formatBytes, formatDate, loadSentryIssues } from "./shared";
 import { AdminPanel, When } from "./ui";
 
@@ -353,7 +353,7 @@ export async function SystemTab({ adminEmail }: { adminEmail: string }) {
         </p>
       </section>
 
-      <ReleasePanel reportedVersion={APP_VERSION} />
+      <ReleasePanel deployedAt={APP_DEPLOYED_AT} reportedVersion={APP_VERSION} revision={APP_REVISION} />
 
       <AdminPanel
         action={
