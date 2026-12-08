@@ -413,6 +413,7 @@ export async function processCrawlJob(jobId: string, sourceId: string) {
     // the total climb while it is being watched - the thing the review step
     // exists to prevent.
     followLinks: false,
+    seedsOnly: retryingFailed,
     renderJs: (record.source.renderJs ?? "auto") as
       | "auto"
       | "always"

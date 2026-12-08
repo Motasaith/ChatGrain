@@ -58,6 +58,12 @@ export type CrawlOptions = {
    * returned as `newUrls`, so the next review can offer them.
    */
   followLinks?: boolean;
+  /**
+   * Crawl the seeds (and the home page, for the site's branding) without
+   * reading the sitemap. Used to retry a handful of failed pages, which would
+   * otherwise re-read every page the sitemap lists.
+   */
+  seedsOnly?: boolean;
   /** Browser rendering policy: detect, force, or never. */
   renderJs?: "auto" | "always" | "never";
   onProgress?: (progress: {
@@ -761,6 +767,7 @@ export async function crawlWebsite({
   skipUrls = new Set<string>(),
   blockedUrls = new Set<string>(),
   followLinks = true,
+  seedsOnly = false,
   renderJs = "auto",
   onProgress,
   onPage,
@@ -789,12 +796,9 @@ export async function crawlWebsite({
     Math.max(DEFAULT_MIN_REQUEST_GAP_MS, allowedByRobots.crawlDelayMs ?? 0),
   );
 
-  const sitemap = await discoverSitemap(
-    root,
-    fetchPublic,
-    limit * 8,
-    allowedByRobots.sitemaps ?? [],
-  );
+  const sitemap = seedsOnly
+    ? { urls: [] as string[] }
+    : await discoverSitemap(root, fetchPublic, limit * 8, allowedByRobots.sitemaps ?? []);
   const sitemapUrls = sitemap.urls;
   const { queue, queued } = buildCrawlQueue({
     rootHref: root.href,
